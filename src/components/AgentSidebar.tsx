@@ -10,7 +10,7 @@ import { holdAcpChildren } from "../lib/api.ts";
 import { useT } from "../lib/i18n.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { useEdgeFades } from "../lib/useEdgeFades.ts";
-import { AGENT_GROUPS, agentGroup, agentRoster, groupAgentRows, splitBackgroundRows, type AgentGroup, type AgentRow } from "../lib/agentRoster.ts";
+import { AGENT_GROUPS, agentGroup, agentRoster, groupAgentRows, splitAgentRows, type AgentGroup, type AgentRow } from "../lib/agentRoster.ts";
 import { stampState, stateSince } from "../lib/agentStateSince.ts";
 import { useAgentStateStamps } from "../lib/useAgentStateSince.ts";
 import { knownStatus } from "../lib/status.ts";
@@ -179,6 +179,10 @@ const RESTING_OPEN_KEY = "ovis:agents-resting-open";
 
 const BACKGROUND_FOLD_KEY = "ovis:agents-background-collapsed";
 
+/** the fold of the threads' part (herdr-projects' `hp_role=thread` rows), kept the same way; it starts folded on every screen */
+const THREADS_FOLD_KEY = "ovis:agents-threads-collapsed";
+
+/** Settings → Fold helpers under their agent: the agents whose helpers this device lists in full, each by its pin key; every other agent's start folded */
 const HELPERS_OPEN_KEY = "ovis:agents-helpers-open";
 
 function foldControlAbove(item: Element): HTMLButtonElement | null {
@@ -225,6 +229,15 @@ function initialBackgroundFold(): boolean {
   }
 }
 
+function initialThreadsFold(): boolean {
+  try {
+    return window.localStorage.getItem(THREADS_FOLD_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** the fold the reader left on this device, or with none kept the screen's: folded in the drawer, open on a desktop */
 function initialFold(): boolean {
   try {
     const stored = window.localStorage.getItem(FOLD_KEY);
@@ -247,6 +260,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const listId = givenListId ?? ownListId;
   const [collapsed, setCollapsed] = useState(initialFold);
   const [backgroundCollapsed, setBackgroundCollapsed] = useState(initialBackgroundFold);
+  const [threadsCollapsed, setThreadsCollapsed] = useState(initialThreadsFold);
   const { settings, update: updateSettings } = useSettings();
   const pressPane = useContext(PanePressContext);
   const pinned = useSyncExternalStore(subscribeSidebarPins, currentSidebarPins, currentSidebarPins);
@@ -267,7 +281,9 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     return { pinned: roster.pinned.filter(kept), rest: roster.rest.filter(kept) };
   }, [roster, filter]);
   const rows = useMemo(() => [...split.pinned, ...split.rest], [split]);
-  const parts = useMemo(() => splitBackgroundRows(split.rest, ({ machine, entry }) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, allRows), [split, activity, allRows]);
+  // herdr-projects' threads (panes tagged hp_role=thread) and background agents (a pane tagged role=background, and its
+  // helpers) stand apart, after the rest (lib/agentRoster.ts)
+  const parts = useMemo(() => splitAgentRows(split.rest, ({ machine, entry }) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, allRows), [split, activity, allRows]);
   const rowStatus = useCallback(({ machine, entry }: AgentRow) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, [activity]);
   const byState = useCallback((list: readonly AgentRow[]) => groupAgentRows(list, {
     sort: settings.agentGroupSort,
@@ -321,6 +337,8 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const [groupFolds, setGroupFolds] = useState(loadFoldedAgentGroups);
   const [filterFold, setFilterFold] = useState<boolean | null>(null);
   const [backgroundFilterFold, setBackgroundFilterFold] = useState<boolean | null>(null);
+  // the threads' part, kept the same way
+  const [threadsFilterFold, setThreadsFilterFold] = useState<boolean | null>(null);
   // and the one-line list's resting fold: a resting agent the filter matched is seen, not only kept (a filter
   // that hid its own matches would say "no match" with the match a fold away)
   const [restingFilterOpen, setRestingFilterOpen] = useState<boolean | null>(null);
@@ -328,10 +346,12 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     if (filter.active) return;
     setFilterFold(null);
     setBackgroundFilterFold(null);
+    setThreadsFilterFold(null);
     setRestingFilterOpen(null);
   }, [filter.active]);
   const folded = filter.active ? filterFold ?? (collapsed && rows.length === 0) : collapsed;
   const backgroundFolded = filter.active ? backgroundFilterFold ?? false : backgroundCollapsed;
+  const threadsFolded = filter.active ? threadsFilterFold ?? false : threadsCollapsed;
   const restingShown = filter.active ? restingFilterOpen ?? true : restingOpen;
   // the times tick only while the list is open and a row has one to draw. The clock stands still meanwhile, so it is
   // set as its updates start again, before the list is painted: an opened list says its times as of now, where the
@@ -465,7 +485,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const restLines = new Map<AgentRow, { more: boolean; through: boolean }>();
     const helpersOf = new Map<AgentRow, AgentRow[]>();
     const foldedHelpers = new Set<AgentRow>();
-    for (const list of [...named ? named.map((group) => group.rows) : groups ? groups.map((group) => group.rows) : [people], parts.background]) {
+    for (const list of [...named ? named.map((group) => group.rows) : groups ? groups.map((group) => group.rows) : [people], parts.threads, parts.background]) {
       const listDepths = depths(list);
       for (const [row, depth] of listDepths) restDepths.set(row, depth);
       if (foldHelpers) {
@@ -584,7 +604,8 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const menuBlocked = menuRow !== undefined && menuShown?.online && activity.status(menuRow.machine.id, menuRow.entry.pane) === "blocked" ? blockedNote(menuRow.entry.pane, t) : null;
   const menuMuted = menuRow !== undefined && muted !== null && muted.includes(paneMuteKey(menuRow.machine.id, menuRow.entry.pane.pane_id));
   const menuGroup = menuRow === undefined || groupNames.length === 0 ? null : rowAgentGroup(menuRow, settings.agentGroupOf, groupNames, allRows);
-  const menuBackground = menuRow !== undefined && groupNames.length > 0 && splitBackgroundRows([menuRow], () => undefined, allRows).background.length > 0;
+  // a background agent stays in its own part (whatever its state), so it is offered no group
+  const menuBackground = menuRow !== undefined && groupNames.length > 0 && (() => { const part = splitAgentRows([menuRow], () => undefined, allRows); return part.background.length + part.threads.length > 0; })();
   const menuOwnGroup = menu === null ? undefined : settings.agentGroupOf[menu.key];
   // the ACP children the menu's agent started that still take new work from it: a person's Stop holds them all
   const menuCalled = menuRow === undefined ? 0 : (menuRow.machine.snapshot?.panes ?? []).filter((pane) => pane.acp_child === true && pane.acp_hold === undefined && pane.parent_pane_id === menuRow.entry.pane.pane_id).length;
@@ -689,9 +710,24 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
           <p className="sidebar-pinned-label" aria-hidden="true"><span><Pin />{t("Pinned")}</span></p>
           <ul className="agent-list agent-list-pinned sidebar-pinned" aria-label={t("Pinned")}>{split.pinned.map((row) => agentItem(row))}</ul>
         </>}
-        {(parts.people.length > 0 || parts.background.length > 0) && <ul className={`agent-list${groups || named ? " agent-list-grouped" : ""}`}>
+        {/* one list, so a row that changes groups or parts is moved, not drawn anew: its focus and open menu stay with it */}
+        {(parts.people.length > 0 || parts.threads.length > 0 || parts.background.length > 0) && <ul className={`agent-list${groups || named ? " agent-list-grouped" : ""}`}>
           {/* one array of children: React moves a keyed row only among the siblings of its own array */}
           {[...peopleItems,
+          ...parts.threads.length === 0 ? [] : [
+            <li className="agent-background-label" key="threads">
+              <button type="button" className="agent-background-toggle" aria-expanded={!threadsFolded} onClick={() => {
+                if (filter.active) { setThreadsFilterFold(!threadsFolded); return; }
+                setThreadsCollapsed(!threadsCollapsed);
+                try { window.localStorage.setItem(THREADS_FOLD_KEY, threadsCollapsed ? "0" : "1"); } catch { /* private mode: this page keeps it */ }
+              }}>
+                {threadsFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
+                {compact ? <span>{t("+{n} threads", { n: parts.threads.length })}</span>
+                  : <><span>{t("Threads")}</span><span className="agent-section-count">{parts.threads.length}</span></>}
+              </button>
+            </li>,
+            ...listItems(parts.threads, threadsFolded),
+          ],
           ...parts.background.length === 0 ? [] : [
             <li className="agent-background-label" key="background">
               <button type="button" className="agent-background-toggle" aria-expanded={!backgroundFolded} onClick={() => {
