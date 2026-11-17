@@ -1,11 +1,11 @@
 import type { Machine } from "../../shared/machines.ts";
-import { isBackgroundRole, isPrimaryRole, isThreadRole, isThreadSessionKind, PROJECT_ROLE_TOKEN, ROLE_TOKEN, SESSION_KIND_TOKEN } from "../../shared/pane-tokens.ts";
+import { isBackgroundRole, isPrimaryRole, isThreadRole, isThreadSessionKind, paneProject, PROJECT_ROLE_TOKEN, ROLE_TOKEN, SESSION_KIND_TOKEN } from "../../shared/pane-tokens.ts";
 import { nestHelpers, sidebarAgents, type SidebarAgent } from "../../shared/agent-roster.ts";
 import type { AgentStatus } from "../../shared/protocol.ts";
 import { activityOrder } from "./sidebarOrder.ts";
 import { knownStatus } from "./status.ts";
 import { sidebarPinKey, splitPinnedRows } from "./sidebarPins.ts";
-import { nestRows } from "../../shared/attention.ts";
+import { agentGroup, nestRows } from "../../shared/attention.ts";
 
 export { nestHelpers } from "../../shared/agent-roster.ts";
 
@@ -86,4 +86,58 @@ export function splitAgentRows(rows: readonly AgentRow[], status: (row: AgentRow
   const keyOf = ({ machine, entry }: AgentRow): string => sidebarPinKey(machine.id, entry.pane.pane_id);
   const nest = (part: AgentRow[]): AgentRow[] => nestRows(part, keyOf, ({ machine, entry }) => entry.pane.parent_pane_id === undefined ? undefined : sidebarPinKey(machine.id, entry.pane.parent_pane_id));
   return { people: nest(parts.people), threads: nest(parts.threads), background: nest(parts.background), hidden: nest(parts.hidden) };
+}
+
+/** A project the Agents list groups rows under: null holds the rows no token files under a project. */
+export interface AgentProjectGroup { project: string | null; rows: AgentRow[] }
+
+/** How urgently a project needs the reader: a blocked row beats a working one, anything else rests. */
+export type ProjectUrgency = "blocked" | "working" | "resting";
+
+const URGENCY_RANK: Record<ProjectUrgency, number> = { blocked: 0, working: 1, resting: 2 };
+
+/** The most urgent state any of a project's rows is in: blocked, working, or resting (done/idle). */
+export function projectUrgency(rows: readonly AgentRow[], status: (row: AgentRow) => AgentStatus | undefined): ProjectUrgency {
+  let urgency: ProjectUrgency = "resting";
+  for (const row of rows) {
+    const group = agentGroup(status(row));
+    const next: ProjectUrgency = group === "blocked" ? "blocked" : group === "working" ? "working" : "resting";
+    if (URGENCY_RANK[next] < URGENCY_RANK[urgency]) urgency = next;
+  }
+  return urgency;
+}
+
+/**
+ * The rows in their project groups: `hp_project` where a pane carries it, else the project encoded
+ * in `dn_group`, else the trailing null group. Each group keeps the rows' own order, so the
+ * people/threads/background parts and the state groups survive inside a project.
+ *
+ * With a `status` reader the groups order by urgency, the old board's needs → working → recent: a
+ * project holding a blocked row comes first, then one with work in flight, then the resting ones,
+ * ties kept in each project's first-seen order. Without one the groups stay first-seen.
+ */
+export function projectGroups(
+  rows: readonly AgentRow[],
+  status?: (row: AgentRow) => AgentStatus | undefined,
+): AgentProjectGroup[] {
+  const groups: AgentProjectGroup[] = [];
+  const index = new Map<string, number>();
+  const keyOf = (project: string | null): string => project ?? "";
+  for (const row of rows) {
+    const project = paneProject(row.entry.pane.tokens ?? row.entry.agent?.tokens);
+    const key = keyOf(project);
+    let at = index.get(key);
+    if (at === undefined) {
+      at = groups.length;
+      index.set(key, at);
+      groups.push({ project, rows: [] });
+    }
+    groups[at]!.rows.push(row);
+  }
+  if (status === undefined) return groups;
+  const firstSeen = new Map(groups.map((group, at) => [group, at]));
+  return groups
+    .map((group) => ({ group, rank: URGENCY_RANK[projectUrgency(group.rows, status)] }))
+    .sort((a, b) => a.rank - b.rank || firstSeen.get(a.group)! - firstSeen.get(b.group)!)
+    .map(({ group }) => group);
 }

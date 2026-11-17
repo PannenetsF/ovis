@@ -176,6 +176,10 @@
   .agent-named-group-toggle:hover:not(:disabled) { color: var(--text); }
 }
 
+/* Settings → Group agents by project: a project stands apart from the one above it, but not at the list's top */
+.agent-project-group-label .agent-named-group-toggle { margin-top: var(--space-3); }
+.agent-project-group-label:first-child .agent-named-group-toggle { margin-top: 0; }
+
 .agent-list .agent-item[hidden],
 .agent-list .agent-helpers[hidden] { display: none; }
 
