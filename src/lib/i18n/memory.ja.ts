@@ -31,7 +31,6 @@ export const MEMORY_JA: Record<string, string> = {
   "Never expires": "期限なし",
   "New note": "新しいメモ",
   "No notes here yet.": "まだメモはありません。",
-  "No project": "プロジェクトなし",
   "Notes for your agents": "エージェントへのメモ",
   "Nothing waits for you.": "確認待ちのメモはありません。",
   "Open a pane in a git repository with a remote to keep notes for its project.": "リモートのある git リポジトリでペインを開くと、そのプロジェクトのメモを置けます。",

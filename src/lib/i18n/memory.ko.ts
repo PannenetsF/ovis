@@ -31,7 +31,6 @@ export const MEMORY_KO: Record<string, string> = {
   "Never expires": "만료 없음",
   "New note": "새 메모",
   "No notes here yet.": "아직 메모가 없습니다.",
-  "No project": "프로젝트 없음",
   "Notes for your agents": "에이전트에게 주는 메모",
   "Nothing waits for you.": "확인할 메모가 없습니다.",
   "Open a pane in a git repository with a remote to keep notes for its project.": "원격이 있는 git 저장소에서 칸을 열면 그 프로젝트의 메모를 둘 수 있습니다.",

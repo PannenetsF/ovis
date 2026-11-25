@@ -31,7 +31,6 @@ export const MEMORY_ZH: Record<string, string> = {
   "Never expires": "永不过期",
   "New note": "新笔记",
   "No notes here yet.": "这里还没有笔记。",
-  "No project": "没有项目",
   "Notes for your agents": "给代理的笔记",
   "Nothing waits for you.": "没有等待确认的笔记。",
   "Open a pane in a git repository with a remote to keep notes for its project.": "在有远程的 git 仓库中打开窗格，即可为该项目保存笔记。",
