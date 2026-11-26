@@ -96,7 +96,7 @@ describe("the hosted shell's policy", () => {
     expect([...hosted.keys()]).toEqual([...app.keys()]);
     const changed = [...app.keys()].filter((name) => app.get(name) !== hosted.get(name));
     expect(changed).toEqual(["connect-src", "media-src", "frame-src"]);
-    expect(hosted.get("connect-src")).toBe("connect-src 'self' wss: https://account.ovis.sh");
+    expect(hosted.get("connect-src")).toBe("connect-src 'self' wss: ws://127.0.0.1:* ws://localhost:* https://account.ovis.sh");
     expect(hosted.get("media-src")).toBe("media-src 'self' blob:");
     expect(hosted.get("frame-src")).toBe("frame-src 'self' blob:");
   });
@@ -117,13 +117,13 @@ describe("the PC's own pages and the account service", () => {
   it("may reach account.ovis.sh by default, exactly the https origin OVIS_ACCOUNT_SERVICE_URL names, and nothing when it is off or not https", () => {
     try {
       delete process.env["OVIS_ACCOUNT_SERVICE_URL"];
-      expect(connect()).toBe("connect-src 'self' https://account.ovis.sh");
+      expect(connect()).toBe("connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://account.ovis.sh");
       process.env["OVIS_ACCOUNT_SERVICE_URL"] = "https://account.example.com/some/path";
-      expect(connect()).toBe("connect-src 'self' https://account.example.com");
+      expect(connect()).toBe("connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://account.example.com");
       process.env["OVIS_ACCOUNT_SERVICE_URL"] = "off";
-      expect(connect()).toBe("connect-src 'self'");
+      expect(connect()).toBe("connect-src 'self' ws://127.0.0.1:* ws://localhost:*");
       process.env["OVIS_ACCOUNT_SERVICE_URL"] = "http://127.0.0.1:8787";
-      expect(connect()).toBe("connect-src 'self'");
+      expect(connect()).toBe("connect-src 'self' ws://127.0.0.1:* ws://localhost:*");
       expect(accountServiceOrigin("https://bad host")).toBeNull();
     } finally { restore(); }
   });

@@ -949,15 +949,30 @@ button.sidebar-section-label:focus-visible { outline-offset: calc(var(--ring-off
   min-width: 0;
 }
 
-.sidebar-footer-row > :is(.sidebar-footer-settings, .sidebar-footer-inbox) {
+.sidebar-footer-row > :is(.sidebar-footer-settings, .sidebar-footer-inbox, .sidebar-footer-roadboard) {
   flex: 0 0 auto;
   width: var(--side-box);
   padding: 0;
 }
 
-:is(.sidebar-footer-settings, .sidebar-footer-inbox) svg { margin-inline: auto; }
+:is(.sidebar-footer-settings, .sidebar-footer-inbox, .sidebar-footer-roadboard) svg { margin-inline: auto; }
 
-.sidebar-footer-row > .sidebar-footer-inbox { position: relative; }
+.sidebar-footer-row > :is(.sidebar-footer-inbox, .sidebar-footer-roadboard) { position: relative; }
+
+.sidebar-footer-row > .sidebar-footer-roadboard.is-active {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.sidebar-footer-roadboard-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-done);
+}
 
 @media (pointer: coarse) {
   .sidebar-shell {
@@ -990,11 +1005,11 @@ button.sidebar-section-label:focus-visible { outline-offset: calc(var(--ring-off
   }
 
   /* the gear's target grows to its start, so the inbox's grows to both sides, with room kept beside it for that */
-  .sidebar-footer-row > .sidebar-footer-inbox {
+  .sidebar-footer-row > :is(.sidebar-footer-inbox, .sidebar-footer-roadboard) {
     margin-inline: max(0px, calc((var(--touch-target) - var(--side-box)) / 2));
   }
 
-  .sidebar-footer-row > .sidebar-footer-inbox::before {
+  .sidebar-footer-row > :is(.sidebar-footer-inbox, .sidebar-footer-roadboard)::before {
     content: "";
     position: absolute;
     inset: min(0px, calc((100% - var(--touch-target)) / 2));
