@@ -60,7 +60,12 @@ async function withDeviceNotices(
   const blockPosted = Promise.withResolvers<void>();
   const servicePosts: { readonly body: unknown; readonly status: number }[] = [];
   class Wire extends DeviceNoticeWire {
-    constructor(url: string) { super(url); wires.set(new URL(url, location).searchParams.get("machine_id") ?? "local", this); }
+    constructor(url: string) {
+      super(url);
+      const endpoint = new URL(url, location);
+      // Roadboard probes another port; only Ovis sockets carry PC notices.
+      if (endpoint.host === location.host) wires.set(endpoint.searchParams.get("machine_id") ?? "local", this);
+    }
     override send(message: string) {
       super.send(message);
       const frame: unknown = JSON.parse(message);

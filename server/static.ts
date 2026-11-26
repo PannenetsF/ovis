@@ -71,7 +71,7 @@ export function contentSecurityPolicy(origin?: string): string {
   const account = accountServiceOrigin();
   return CSP_DIRECTIVES.map((directive) => {
     if (directive === "frame-src 'self'" && frameable) return `frame-src 'self' http://${host}:* https://${host}:*`;
-    if (directive === "connect-src 'self'" && account !== null) return `connect-src 'self' ${account}`;
+    if (directive.startsWith("connect-src ") && account !== null) return `${directive} ${account}`;
     return directive;
   }).join("; ");
 }

@@ -64,7 +64,7 @@ export const CSP_DIRECTIVES = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
   "media-src 'self'",
   "frame-src 'self'",
   "worker-src 'self'",
@@ -84,7 +84,7 @@ export const CSP_DIRECTIVES = [
  */
 const SHELL_SOURCES: Record<string, string> = {
   // the account service the shell signs in to (docs/account.md); a self-hosted one is not added yet
-  "connect-src": `'self' wss: ${DEFAULT_ACCOUNT_SERVICE}`,
+  "connect-src": `'self' wss: ws://127.0.0.1:* ws://localhost:* ${DEFAULT_ACCOUNT_SERVICE}`,
   "media-src": "'self' blob:",
   "frame-src": "'self' blob:",
 };
