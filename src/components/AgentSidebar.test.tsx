@@ -1163,73 +1163,69 @@ describe("AgentSidebar fold memory", () => {
       "w1E:p1": { hp_project: "lagrange-system" },
       "w1F:p1": { dn_group: "machine-m1-lagrange-system!1!x" },
     };
-    const projectHeadings = () => renderer!.root.findAll((node) => node.type === "li" && typeof node.props.className === "string" && node.props.className.includes("agent-project-group-label"));
-    const heading = (project: string) => projectHeadings().find((node) => node.props["data-project-group"] === project)!;
-    const hiddenPanes = () => renderer!.root.findAll((node) => node.type === "li" && node.props["data-pane"] !== undefined && node.props.hidden === true).map((node) => node.props["data-pane"]);
+    const projectHeadings = () => all("li.agent-project-group-label");
+    const heading = (project: string) => one(`li.agent-project-group-label[data-project-group="${project}"]`);
+    const hiddenPanes = () => all("li[data-pane][hidden]").map((node) => node.getAttribute("data-pane"));
+    const drawnPanes = () => all("li[data-pane]:not([hidden])").map((node) => node.getAttribute("data-pane"));
 
     it("draws no project heading while the setting is off", async () => {
-      await act(async () => { renderer = create(groupedList(inactive, withProjects(twoProjects))); });
+      await page.render(groupedList(inactive, withProjects(twoProjects)));
       expect(projectHeadings()).toHaveLength(0);
-      await act(async () => { renderer?.unmount(); });
     });
 
     it("groups rows under their project's heading, reading dn_group for the one hp_project does not name", async () => {
       stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "workspace" }));
-      await act(async () => { renderer = create(groupedList(inactive, withProjects(twoProjects))); });
-      expect(projectHeadings().map((node) => node.props["data-project-group"])).toEqual(["nix-hm", "lagrange-system"]);
-      expect(heading("nix-hm").findByType("button").findByProps({ className: "agent-section-count" }).children).toEqual(["2"]);
-      expect(heading("lagrange-system").findByType("button").findByProps({ className: "agent-section-count" }).children).toEqual(["2"]);
-      await act(async () => { renderer?.unmount(); });
+      await page.render(groupedList(inactive, withProjects(twoProjects)));
+      expect(projectHeadings().map((node) => node.getAttribute("data-project-group"))).toEqual(["nix-hm", "lagrange-system"]);
+      expect(heading("nix-hm").querySelector("button .agent-section-count")?.textContent).toBe("2");
+      expect(heading("lagrange-system").querySelector("button .agent-section-count")?.textContent).toBe("2");
     });
 
     it("stays flat with a single project, even with the setting on", async () => {
       stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "workspace" }));
-      const one = withProjects({ "w1C:p1": { hp_project: "nix-hm" }, "w1D:p1": { hp_project: "nix-hm" }, "w1E:p1": { hp_project: "nix-hm" }, "w1F:p1": { hp_project: "nix-hm" } });
-      await act(async () => { renderer = create(groupedList(inactive, one)); });
+      const oneProject = withProjects({ "w1C:p1": { hp_project: "nix-hm" }, "w1D:p1": { hp_project: "nix-hm" }, "w1E:p1": { hp_project: "nix-hm" }, "w1F:p1": { hp_project: "nix-hm" } });
+      await page.render(groupedList(inactive, oneProject));
       expect(projectHeadings()).toHaveLength(0);
-      await act(async () => { renderer?.unmount(); });
     });
 
     it("folds a project's rows from its heading, keeps the choice, and keeps a selected row in sight", async () => {
       stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "workspace" }));
-      await act(async () => { renderer = create(groupedList(inactive, withProjects(twoProjects))); });
-      const toggle = () => heading("nix-hm").findByType("button");
-      expect(toggle().props["aria-expanded"]).toBe(true);
-      await act(async () => { toggle().props.onClick(); });
-      expect(toggle().props["aria-expanded"]).toBe(false);
+      await page.render(groupedList(inactive, withProjects(twoProjects)));
+      const toggle = () => heading("nix-hm").querySelector("button")!;
+      expect(expanded(toggle())).toBe(true);
+      await act(async () => { toggle().click(); });
+      expect(expanded(toggle())).toBe(false);
       expect(hiddenPanes()).toEqual(["w1C:p1", "w1D:p1"]);
       expect(JSON.parse(stored.get("ovis:agent-project-folds")!)).toEqual(["nix-hm"]);
-      await act(async () => { renderer!.unmount(); });
+      await page.render(null);
       // a selected row of the folded project stays visible, as under a state fold
       const selecting = (pane: string) => <SettingsProvider>
         <SidebarFilterProvider value={{ filter: inactive, reportBranches: () => {} }}>
           <AgentSidebar machines={withProjects(twoProjects)} selectedMachineId="local" selectedPaneId={pane} stateWord={(machine) => machine.state} onSelect={() => {}} />
         </SidebarFilterProvider>
       </SettingsProvider>;
-      await act(async () => { renderer = create(selecting("w1C:p1")); });
+      await page.render(selecting("w1C:p1"));
       expect(hiddenPanes()).toEqual(["w1D:p1"]);
-      await act(async () => { renderer?.unmount(); });
     });
 
     it("draws a project primary-only: the thread and background rows leave the list and count as follow-ups", async () => {
       stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "workspace" }));
       // w1C is a working thread in nix-hm, so it is a follow-up, not a row; w1D stays its primary
       const withThread: Record<string, Record<string, string>> = { ...twoProjects, "w1C:p1": { hp_role: "thread", hp_project: "nix-hm" } };
-      await act(async () => { renderer = create(groupedList(inactive, withProjects(withThread))); });
-      const nixHm = heading("nix-hm").findByType("button");
+      await page.render(groupedList(inactive, withProjects(withThread)));
+      const nixHm = heading("nix-hm").querySelector("button")!;
       // one primary row (w1D) and one follow-up (w1C)
-      expect(nixHm.findByProps({ className: "agent-section-count" }).children).toEqual(["1"]);
-      expect(nixHm.findByProps({ className: "agent-project-followups" }).props["data-followups"]).toBe(1);
+      expect(nixHm.querySelector(".agent-section-count")?.textContent).toBe("1");
+      expect(nixHm.querySelector(".agent-project-followups")?.getAttribute("data-followups")).toBe("1");
       // the follow-up gets no row and no separate threads heading
-      const drawnPanes = () => renderer!.root.findAll((node) => node.type === "li" && node.props["data-pane"] !== undefined).map((node) => node.props["data-pane"]);
-      expect(drawnPanes()).not.toContain("w1C:p1");
-      expect(drawnPanes()).toContain("w1D:p1");
-      expect(renderer!.root.findAll((node) => node.props.className === "agent-background-label")).toHaveLength(0);
+      const allPanes = all("li[data-pane]").map((node) => node.getAttribute("data-pane"));
+      expect(allPanes).not.toContain("w1C:p1");
+      expect(allPanes).toContain("w1D:p1");
+      expect(all("li.agent-background-label")).toHaveLength(0);
       // a project with only primary rows carries no follow-up badge
-      const lagrange = heading("lagrange-system").findByType("button");
-      expect(lagrange.findByProps({ className: "agent-section-count" }).children).toEqual(["2"]);
-      expect(() => lagrange.findByProps({ className: "agent-project-followups" })).toThrow();
-      await act(async () => { renderer?.unmount(); });
+      const lagrange = heading("lagrange-system").querySelector("button")!;
+      expect(lagrange.querySelector(".agent-section-count")?.textContent).toBe("2");
+      expect(lagrange.querySelector(".agent-project-followups")).toBeNull();
     });
 
     it("still marks a project for a follow-up that needs the reader, and keeps a selected follow-up in sight", async () => {
@@ -1240,17 +1236,15 @@ describe("AgentSidebar fold memory", () => {
           <AgentSidebar machines={withProjects(blockedThread)} selectedMachineId="local" selectedPaneId={pane} stateWord={(machine) => machine.state} onSelect={() => {}} />
         </SidebarFilterProvider>
       </SettingsProvider>;
-      await act(async () => { renderer = create(selecting("w1C:p1")); });
+      await page.render(selecting("w1C:p1"));
       // w1D is the fixture's blocked row; as a thread it no longer has a line, but its project still shows the blocked dot
-      const nixHm = heading("nix-hm").findByType("button");
-      expect(nixHm.findAll((node) => node.props.className === "agent-named-group-dot" && node.props["data-state"] === "blocked")).toHaveLength(1);
-      expect(nixHm.findByProps({ className: "agent-project-followups" }).props["data-followups"]).toBe(1);
-      await act(async () => { renderer?.unmount(); });
+      const nixHm = heading("nix-hm").querySelector("button")!;
+      expect(nixHm.querySelectorAll('.agent-named-group-dot[data-state="blocked"]')).toHaveLength(1);
+      expect(nixHm.querySelector(".agent-project-followups")?.getAttribute("data-followups")).toBe("1");
+      await page.render(null);
       // the selected follow-up is the one follow-up that keeps a row, so the selection never vanishes
-      await act(async () => { renderer = create(selecting("w1D:p1")); });
-      const drawnPanes = () => renderer!.root.findAll((node) => node.type === "li" && node.props["data-pane"] !== undefined && node.props.hidden !== true).map((node) => node.props["data-pane"]);
+      await page.render(selecting("w1D:p1"));
       expect(drawnPanes()).toContain("w1D:p1");
-      await act(async () => { renderer?.unmount(); });
     });
 
     it("keeps a project that has only follow-ups: its heading and count stay, with no rows under it", async () => {
@@ -1261,16 +1255,14 @@ describe("AgentSidebar fold memory", () => {
         "w1E:p1": { hp_project: "lagrange-system" },
         "w1F:p1": { hp_project: "lagrange-system" },
       };
-      await act(async () => { renderer = create(groupedList(inactive, withProjects(onlyThreads))); });
-      const nixHm = heading("nix-hm").findByType("button");
-      expect(nixHm.findByProps({ className: "agent-section-count" }).children).toEqual(["0"]);
-      expect(nixHm.findByProps({ className: "agent-project-followups" }).props["data-followups"]).toBe(2);
-      const drawnPanes = () => renderer!.root.findAll((node) => node.type === "li" && node.props["data-pane"] !== undefined && node.props.hidden !== true).map((node) => node.props["data-pane"]);
+      await page.render(groupedList(inactive, withProjects(onlyThreads)));
+      const nixHm = heading("nix-hm").querySelector("button")!;
+      expect(nixHm.querySelector(".agent-section-count")?.textContent).toBe("0");
+      expect(nixHm.querySelector(".agent-project-followups")?.getAttribute("data-followups")).toBe("2");
       expect(drawnPanes()).not.toContain("w1C:p1");
       expect(drawnPanes()).not.toContain("w1D:p1");
       // the other project's primaries still draw
       expect(drawnPanes()).toEqual(expect.arrayContaining(["w1E:p1", "w1F:p1"]));
-      await act(async () => { renderer?.unmount(); });
     });
   });
 });
