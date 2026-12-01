@@ -260,4 +260,45 @@ describe("grouped under herdr-projects' projects", () => {
     const rows = agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
     expect(projectGroups(rows, statusOf).map(({ project }) => project)).toEqual(["beta", "alpha"]);
   });
+
+  it("keeps same-slug projects on different PCs in separate groups and reads each PC's human project name", () => {
+    const boe = machine("local", "connected", [["a", "idle", undefined, { hp_project: "lagrange-system", group: "[boe] Lagrange System" }]]);
+    boe.name = "n36-002-128";
+    const ec2 = machine("ec2", "connected", [["b", "idle", undefined, { hp_project: "lagrange-system", hp_role: "coordinator" }]]);
+    ec2.name = "ec2-herdr-tunnel";
+    ec2.snapshot!.agents[0] = { ...ec2.snapshot!.agents[0]!, display_agent: "[ec2] Lagrange System​" };
+    const mac = machine("mac", "connected", [["c", "idle", undefined, { hp_project: "lagrange-system", hp_role: "session" }]]);
+    mac.snapshot!.workspaces = mac.snapshot!.workspaces.map((ws, at) => at === 0 ? { ...ws, label: "Lagrange System⠀" } : ws);
+    const rows = agentRoster([boe, ec2, mac], { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows).map(({ key, machineId, project, label, rows: groupRows }) => ({
+      key,
+      machineId,
+      project,
+      label,
+      panes: groupRows.map(({ machine: host, entry }) => `${host.id}/${entry.pane.pane_id}`),
+    }))).toEqual([
+      { key: "lagrange-system", machineId: "local", project: "lagrange-system", label: "[boe] Lagrange System", panes: ["local/a"] },
+      { key: "ec2:lagrange-system", machineId: "ec2", project: "lagrange-system", label: "[ec2] Lagrange System", panes: ["ec2/b"] },
+      { key: "mac:lagrange-system", machineId: "mac", project: "lagrange-system", label: "Lagrange System", panes: ["mac/c"] },
+    ]);
+  });
+
+  it("prefixes colliding project labels across PCs with each PC's name, and leaves the shared no-project bucket together", () => {
+    const first = machine("local", "connected", [
+      ["a", "idle", undefined, { hp_project: "nix-hm" }],
+      ["b", "idle", undefined, {}],
+    ]);
+    first.name = "boe";
+    const second = machine("mac", "connected", [
+      ["c", "idle", undefined, { hp_project: "nix-hm" }],
+      ["d", "idle", undefined, {}],
+    ]);
+    second.name = "macbook";
+    const rows = agentRoster([first, second], { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows).map(({ key, label, rows: groupRows }) => [key, label, groupRows.length] as const)).toEqual([
+      ["nix-hm", "[boe] nix-hm", 1],
+      ["", null, 2],
+      ["mac:nix-hm", "[macbook] nix-hm", 1],
+    ]);
+  });
 });

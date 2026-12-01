@@ -101,8 +101,96 @@ export function agentFamilies(rows: readonly AgentRow[]): AgentRow[][] {
   return families;
 }
 
-/** A project the Agents list groups rows under: null holds the rows no token files under a project. */
-export interface AgentProjectGroup { project: string | null; rows: AgentRow[] }
+/**
+ * A project the Agents list groups rows under, scoped to its PC (`machineId`). `project === null`
+ * holds the rows no token files under any project (`key === ""`).
+ */
+export interface AgentProjectGroup {
+  /** unique fold/DOM key: `""` for no-project, `project` on `"local"`, `${machineId}:${project}` on a remote PC */
+  key: string;
+  /** the PC this project lives on (`""` for the shared no-project bucket) */
+  machineId: string;
+  /** the project slug from `hp_project` / `dn_group`, or null when neither names one */
+  project: string | null;
+  /** the human project name reported on that PC, else the slug, or null for no-project */
+  label: string | null;
+  rows: AgentRow[];
+}
+
+const INVISIBLE_PROJECT_MARKS = /[​-‏⠀﻿]/gu;
+const THREADS_WORKSPACE_SUFFIX = " · threads";
+
+function cleanProjectText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(INVISIBLE_PROJECT_MARKS, "").trim();
+  return cleaned || null;
+}
+
+function slugifyWords(text: string): string {
+  return text.toLowerCase().match(/[a-z0-9]+/g)?.join("-") ?? "";
+}
+
+export function projectGroupKey(machineId: string, project: string | null): string {
+  return project === null ? "" : machineId === "local" ? project : `${machineId}:${project}`;
+}
+
+/**
+ * Resolve the human-readable project name (`PROJECT.md` `name`, e.g. `[boe] Lagrange System` or
+ * `Nix Hm`) for `(machine, project)` from what the PC's snapshot already carries:
+ * 1. `herdr-radar`'s `group` / `group_stale` token on any pane in `(machine, project)`
+ * 2. `herdr-projects`'s `display_agent` stamp on a `coordinator` pane of `(machine, project)`
+ * 3. `herdr-projects`'s workspace label (`<Name>⠀`, `<Name> · threads`, or a primary workspace
+ *    whose slugified words match `project`)
+ * 4. the raw `project` slug when none of the above is present.
+ */
+function resolveProjectLabel(machine: Machine, project: string, groupRows: readonly AgentRow[]): string {
+  const snapshot = machine.snapshot;
+  const agentByPane = new Map(snapshot?.agents.map((agent) => [agent.pane_id, agent]) ?? []);
+  const workspaceById = new Map(snapshot?.workspaces.map((ws) => [ws.workspace_id, ws]) ?? []);
+  const candidates = snapshot
+    ? snapshot.panes.flatMap((pane) => {
+      const agent = agentByPane.get(pane.pane_id);
+      const tokens = pane.tokens ?? agent?.tokens;
+      return paneProject(tokens) === project ? [{ pane, agent, tokens, workspace: workspaceById.get(pane.workspace_id) }] : [];
+    })
+    : [];
+  const items = candidates.length > 0
+    ? candidates
+    : groupRows.map(({ entry }) => ({ pane: entry.pane, agent: entry.agent ?? undefined, tokens: entry.pane.tokens ?? entry.agent?.tokens, workspace: entry.workspace }));
+
+  for (const { tokens } of items) {
+    const header = cleanProjectText(tokens?.["group"]) ?? cleanProjectText(tokens?.["group_stale"]);
+    if (header !== null) return header;
+  }
+  for (const { pane, agent, tokens } of items) {
+    const role = typeof tokens?.[PROJECT_ROLE_TOKEN] === "string" ? tokens[PROJECT_ROLE_TOKEN].trim().toLowerCase() : "";
+    if (role !== "coordinator") continue;
+    const display = cleanProjectText(agent?.display_agent ?? pane.display_agent);
+    const kind = (pane.agent ?? agent?.agent ?? "").trim().toLowerCase();
+    if (display !== null && display.toLowerCase() !== kind) return display;
+  }
+  const targetSlug = project.toLowerCase();
+  for (const { workspace, tokens } of items) {
+    if (!workspace) continue;
+    const raw = workspace.label;
+    if (raw.endsWith("⠀")) {
+      const named = cleanProjectText(raw);
+      if (named !== null) return named;
+    }
+    if (raw.endsWith(THREADS_WORKSPACE_SUFFIX)) {
+      const named = cleanProjectText(raw.slice(0, -THREADS_WORKSPACE_SUFFIX.length));
+      if (named !== null) return named;
+    }
+    if (workspace.worktree?.is_linked_worktree !== true && isPrimaryRole(tokens?.[PROJECT_ROLE_TOKEN])) {
+      const cleaned = cleanProjectText(raw);
+      if (cleaned !== null) {
+        const wsSlug = slugifyWords(cleaned);
+        if (wsSlug === targetSlug || wsSlug.endsWith(`-${targetSlug}`)) return cleaned;
+      }
+    }
+  }
+  return project;
+}
 
 /** How urgently a project needs the reader: a blocked row beats a working one, anything else rests. */
 export type ProjectUrgency = "blocked" | "working" | "resting";
@@ -121,9 +209,10 @@ export function projectUrgency(rows: readonly AgentRow[], status: (row: AgentRow
 }
 
 /**
- * The rows in their project groups: `hp_project` where a pane carries it, else the project encoded
- * in `dn_group`, else the trailing null group. Each group keeps the rows' own order, so the
- * people/threads/background parts and the state groups survive inside a project.
+ * The rows in their per-machine project groups: `(machine.id, project)` where `hp_project` or
+ * `dn_group` names a project, else the shared null group. Same-slug projects on different PCs stay
+ * separate groups with each PC's own project display name (and `[machine.name]` disambiguation when
+ * two PCs report the exact same name).
  *
  * With a `status` reader the groups order by urgency, the old board's needs → working → recent: a
  * project holding a blocked row comes first, then one with work in flight, then the resting ones,
@@ -135,17 +224,35 @@ export function projectGroups(
 ): AgentProjectGroup[] {
   const groups: AgentProjectGroup[] = [];
   const index = new Map<string, number>();
-  const keyOf = (project: string | null): string => project ?? "";
   for (const row of rows) {
     const project = paneProject(row.entry.pane.tokens ?? row.entry.agent?.tokens);
-    const key = keyOf(project);
-    let at = index.get(key);
+    const machineId = project === null ? "" : row.machine.id;
+    const bucketKey = project === null ? "" : `${machineId}\0${project}`;
+    let at = index.get(bucketKey);
     if (at === undefined) {
       at = groups.length;
-      index.set(key, at);
-      groups.push({ project, rows: [] });
+      index.set(bucketKey, at);
+      groups.push({ key: projectGroupKey(machineId, project), machineId, project, label: null, rows: [] });
     }
     groups[at]!.rows.push(row);
+  }
+  for (const group of groups) {
+    if (group.project !== null && group.rows.length > 0) {
+      group.label = resolveProjectLabel(group.rows[0]!.machine, group.project, group.rows);
+    }
+  }
+  const machinesByLabel = new Map<string, Set<string>>();
+  for (const group of groups) {
+    if (group.label === null) continue;
+    const seen = machinesByLabel.get(group.label) ?? new Set<string>();
+    seen.add(group.machineId);
+    machinesByLabel.set(group.label, seen);
+  }
+  for (const group of groups) {
+    if (group.label !== null && (machinesByLabel.get(group.label)?.size ?? 0) > 1) {
+      const host = cleanProjectText(group.rows[0]?.machine.name) ?? group.machineId;
+      group.label = `[${host}] ${group.label}`;
+    }
   }
   if (status === undefined) return groups;
   const firstSeen = new Map(groups.map((group, at) => [group, at]));

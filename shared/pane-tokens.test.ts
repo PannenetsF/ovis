@@ -112,6 +112,8 @@ describe("paneProject", () => {
 
   test("says nothing where neither stamp names a project", () => {
     expect(paneProject({ dn_group: "not-a-group-stamp" })).toBeNull();
+    // dot-nix's fallback sink for hand-opened workspaces (`zz-manual-<ws>`) is not a project
+    expect(paneProject({ dn_group: "machine-7f33-zz-manual-w2!1!w2:p1" })).toBeNull();
     expect(paneProject({})).toBeNull();
     expect(paneProject(null)).toBeNull();
     expect(paneProject(undefined)).toBeNull();

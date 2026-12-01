@@ -1264,5 +1264,50 @@ describe("AgentSidebar fold memory", () => {
       // the other project's primaries still draw
       expect(drawnPanes()).toEqual(expect.arrayContaining(["w1E:p1", "w1F:p1"]));
     });
+
+    it("never folds idle rows into a +N resting sub-row inside project groups", async () => {
+      stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "waiting", sidebarRows: "one" }));
+      await page.render(groupedList(inactive, withProjects(twoProjects)));
+      expect(all("li.agent-resting-label")).toHaveLength(0);
+      expect(drawnPanes()).toEqual(expect.arrayContaining(["w1C:p1", "w1D:p1", "w1E:p1", "w1F:p1"]));
+    });
+
+    it("separates same-slug projects across PCs, shows each PC's project name, and folds each PC independently", async () => {
+      stored.set("ovis:settings", JSON.stringify({ agentProjectGroups: true, agentOrder: "workspace" }));
+      const base = roster()[0]!;
+      const localMachine = {
+        ...base,
+        id: "local",
+        name: "n36-002-128",
+        snapshot: {
+          ...base.snapshot!,
+          panes: base.snapshot!.panes.slice(0, 1).map((pane) => ({ ...pane, tokens: { hp_project: "lagrange-system", group: "[boe] Lagrange System" } })),
+          agents: base.snapshot!.agents.slice(0, 1),
+        },
+      };
+      const ec2Machine = {
+        ...base,
+        id: "ec2",
+        name: "ec2-herdr-tunnel",
+        kind: "ssh" as const,
+        snapshot: {
+          ...base.snapshot!,
+          panes: base.snapshot!.panes.slice(1, 2).map((pane) => ({ ...pane, tokens: { hp_project: "lagrange-system", group: "[ec2] Lagrange System" } })),
+          agents: base.snapshot!.agents.slice(1, 2),
+        },
+      };
+      await page.render(groupedList(inactive, [localMachine, ec2Machine]));
+      // w1D (on ec2) is blocked in the fixture while w1C (on local) is working, so ec2 leads on urgency
+      expect(projectHeadings().map((node) => [
+        node.getAttribute("data-project-group"),
+        node.querySelector(".agent-named-group-name")?.textContent,
+      ])).toEqual([
+        ["ec2:lagrange-system", "[ec2] Lagrange System"],
+        ["lagrange-system", "[boe] Lagrange System"],
+      ]);
+      await act(async () => { heading("ec2:lagrange-system").querySelector("button")!.click(); });
+      expect(expanded(heading("lagrange-system").querySelector("button")!)).toBe(true);
+      expect(expanded(heading("ec2:lagrange-system").querySelector("button")!)).toBe(false);
+    });
   });
 });

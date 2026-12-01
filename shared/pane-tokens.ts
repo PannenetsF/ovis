@@ -98,6 +98,7 @@ export const PROJECT_TOKEN = "hp_project";
 
 const GROUP_TOKEN = "dn_group";
 const GROUP_PROJECT = /^machine-[^-]+-(.+?)!\d+!/;
+const MANUAL_GROUP_SLUG = /^zz-manual-/;
 
 /** The project a pane's tokens name, or null where neither stamp names one. */
 export function paneProject(tokens: Readonly<Record<string, unknown>> | null | undefined): string | null {
@@ -105,7 +106,10 @@ export function paneProject(tokens: Readonly<Record<string, unknown>> | null | u
   const named = tokens[PROJECT_TOKEN];
   if (typeof named === "string" && named.trim()) return named.trim();
   const group = tokens[GROUP_TOKEN];
-  if (typeof group === "string") return GROUP_PROJECT.exec(group)?.[1] ?? null;
+  if (typeof group === "string") {
+    const parsed = GROUP_PROJECT.exec(group)?.[1] ?? null;
+    return parsed !== null && !MANUAL_GROUP_SLUG.test(parsed) ? parsed : null;
+  }
   return null;
 }
 

@@ -125,6 +125,19 @@ describe("AgentSidebar one-line row titles", () => {
     expect(texts(render([base]), "agent-title")).toEqual(["Idempotent payments", "release"]);
   });
 
+  test("a single-pane tab's custom name beats a stale pane label; in a split tab each pane's label distinguishes it", () => {
+    const base = machine([
+      pane("w1:p1", { tab_id: "w1:t1", agent_status: "working", label: "torch_compile_unittest 仓库克隆", title: "torch_compile_unittest 仓库克隆" }),
+      pane("w1:p2", { tab_id: "w1:t2", agent_status: "working", label: "bot done", title: "Claude Code" }),
+      pane("w1:p3", { tab_id: "w1:t2", agent_status: "working", label: "comment done", title: "Claude Code" }),
+    ]);
+    base.snapshot!.tabs = [
+      { tab_id: "w1:t1", workspace_id: "w1", label: "torch compile", number: 1, focused: false, pane_count: 1, agent_status: "working" },
+      { tab_id: "w1:t2", workspace_id: "w1", label: "tako finetune", number: 2, focused: false, pane_count: 2, agent_status: "working" },
+    ];
+    expect(texts(render([base]), "agent-title")).toEqual(["torch compile", "bot done", "comment done"]);
+  });
+
   test("two agents in one named tab keep their own titles after it, so their rows never read the same", () => {
     const base = machine([
       pane("w1:p1", { tab_id: "w1:t1", label: "", title: "Idempotent payments" }),
