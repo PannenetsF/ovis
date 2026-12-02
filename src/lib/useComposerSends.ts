@@ -81,7 +81,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
 
   const composerSend = useCallback(
     // `hold`: Alt+Enter, kept in the queued list for its Send now alone, whatever automatic sending or the agent's state says
-    (text: string, clearDraft?: string, sendAnyway = false, agentOnly = false, now = false, hold = false): boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal> => {
+    (text: string, clearDraft?: string, sendAnyway = false, agentOnly = false, now = false, hold = false, displayText?: string): boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal> => {
       const pane = paneRef.current;
       if (pane !== null && answerPending) return false;
       // Codex's queue open in the terminal holds the input: a message would become the answer
@@ -156,7 +156,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
           }
           if (pane !== null) rememberWaitingSend(waitingKey(machineId, pane), text, sentAt, stampedBaseline(sentAfter, answer.sendingAt, sentAt));
         }
-        if (pane !== null && typedNow) showSentCommand(pane, text, known, seen);
+        if (pane !== null && typedNow) showSentCommand(pane, displayText ?? text, known, seen);
         if (now && !answer.replayed && answer.pending !== undefined) void sendNowRef.current(answer.pending.id);
         return true;
       });

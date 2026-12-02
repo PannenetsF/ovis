@@ -50,6 +50,8 @@ import {
   insertMentionAt,
   mentionWhole,
   type TextEdit,
+  imagePlaceholder,
+  expandImagePlaceholders,
   MAX_COMPOSER_CHARS,
   mentionPlace,
   namesHiddenCommand,
@@ -66,6 +68,7 @@ import {
 import { composerLabelDraw } from "../lib/composerLabelFit.ts";
 import { composerFull, formatChars, pasteOverflow } from "../lib/composerLength.ts";
 import { normalizeComposerImageFile } from "../lib/composerImageMime.ts";
+import { readComposerImages, writeComposerImages } from "../lib/composerImages.ts";
 import { paneStatus } from "../lib/status.ts";
 import { ContextRing } from "./ComposerContextRing.tsx";
 import { ModelSwitch, reportedModelName, usePaneModel } from "./ComposerModel.tsx";
@@ -113,10 +116,12 @@ export interface ComposerProps {
   role?: ClientRole;
   inert?: boolean;
   onOpenHistory?: () => void;
-  onSend: (text: string, clearDraft?: string, sendAnyway?: boolean, agentOnly?: boolean, now?: boolean, hold?: boolean) => boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal>;
+  onSend: (text: string, clearDraft?: string, sendAnyway?: boolean, agentOnly?: boolean, now?: boolean, hold?: boolean, displayText?: string) => boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal>;
   onClaim?: (delta: 1 | -1) => void;
   onAbort: () => void;
   onUploadImage: (file: File) => Promise<string>;
+  /** Numbered drafts; send bare paths that Claude Code turns into native image attachments. */
+  numberedImages?: boolean;
 }
 
 const UPLOADS_AT_ONCE = 3;
@@ -137,13 +142,31 @@ let attachmentSequence = 0;
 
 type Attachment = {
   id: number;
-  file: File;
+  /** absent for an attachment restored from storage after a reload, which has no File anymore */
+  file?: File;
+  name: string;
   previewUrl: string;
   path: string | null;
+  placeholder: string | null;
   state: "uploading" | "ready" | "error" | "no-room";
   missing?: number;
   leftOut: string | null;
 };
+
+/** Ready numbered attachments saved under `ovis:composer-images:` survive a reload with their draft. */
+function restoredAttachments(draftKey: string, draft: string): Attachment[] {
+  return readComposerImages(draftKey)
+    .filter((image) => draft.includes(image.marker.trimEnd()))
+    .map((image) => ({
+      id: ++attachmentSequence,
+      name: image.name,
+      previewUrl: "",
+      path: image.path,
+      placeholder: image.marker,
+      state: "ready" as const,
+      leftOut: null,
+    }));
+}
 
 type UploadFailure = { attachment: Attachment; failure: UserFailure };
 
@@ -196,6 +219,7 @@ export function Composer({
   onClaim,
   onAbort,
   onUploadImage,
+  numberedImages = false,
 }: ComposerProps) {
   const t = useT();
   const activeRef = useRef(active);
@@ -279,7 +303,7 @@ export function Composer({
   }, [releasePreview]);
   /** one line for assistive tech per file detached from the message: the tile going is what the screen shows */
   const announceDetached = useCallback((gone: readonly Attachment[]) => {
-    if (gone.length > 0) announce(gone.map((item) => t("{name} detached from the message", { name: item.file.name })).join(" "));
+    if (gone.length > 0) announce(gone.map((item) => t("{name} detached from the message", { name: item.name })).join(" "));
   }, [announce, t]);
   /**
    * Files detached because a draft written from elsewhere replaced the one they were picked in
@@ -335,7 +359,7 @@ export function Composer({
       setAttachments((current) => [...current.filter((item) => !broken.includes(item)), ...back.map(({ attachment }) => ({ ...attachment, state: "ready" as const }))].sort((a, b) => a.id - b.id));
     }
     announceDetached(broken);
-    if (back.length > 0) announce(back.map(({ attachment }) => t("{name} attached", { name: attachment.file.name })).join(" "));
+    if (back.length > 0) announce(back.map(({ attachment }) => t("{name} attached", { name: attachment.name })).join(" "));
     settleOrphans(next);
     placesText.current = next;
   }, [announce, announceDetached, settleOrphans, t]);
@@ -385,7 +409,18 @@ export function Composer({
   const highlightedItemId = useRef<string | null>(null);
   const highlightedSearchKey = useRef<string | null>(null);
   const [menuDismissed, setMenuDismissed] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // a reload restores the ready numbered attachments whose markers the persisted draft still holds;
+  // an upload that was mid-flight has no mapping and its marker is treated as an orphan below
+  const [attachments, setAttachments] = useState<Attachment[]>(() => {
+    const draft = composerDrafts.read(draftKey).text;
+    const restored = numberedImages ? restoredAttachments(draftKey, draft) : [];
+    for (const attachment of restored) {
+      const bare = attachment.placeholder!.trimEnd();
+      const start = draft.indexOf(bare);
+      placed.current.set(attachment.id, { start, end: start + bare.length, bare, lead: false, trail: draft[start + bare.length] === " " });
+    }
+    return restored;
+  });
   const [dragging, setDragging] = useState(false);
   const [note, setNote] = useState<string | DraftRefusal | UploadFailure | null>(null);
   const quickOpen = settings.showQuickReplies;
@@ -401,6 +436,23 @@ export function Composer({
   const trigger = useMemo(() => activeTrigger(text, caret, { skills: syntax.skillTriggers.includes("$"), namespaced: syntax.namespaced, atSkills: atSkills.length > 0 }), [atSkills, syntax, caret, text]);
   const terminalTyped = useMemo(() => typedTerminalCommand(commands, text), [commands, text]);
   const uploading = attachments.some((attachment) => attachment.state === "uploading");
+  // Markers in the draft with no attachment row at all: a reload whose mapping is gone, or text the
+  // user typed. An uploading or failed row keeps its own tile and note, and blocks the send below.
+  const orphanImageMarkers = useMemo(() => {
+    if (!numberedImages) return [];
+    const owned = new Set(attachments
+      .filter((attachment) => attachment.placeholder !== null)
+      .map((attachment) => attachment.placeholder as string));
+    const orphans: string[] = [];
+    for (const match of text.matchAll(/\[Image #\d+\]/gu)) {
+      if (!owned.has(`${match[0]} `) && !orphans.includes(match[0])) orphans.push(match[0]);
+    }
+    return orphans;
+  }, [numberedImages, attachments, text]);
+  // A failed numbered upload has a marker but no path: never send that marker as ordinary prose.
+  const imagesNotReady = uploading
+    || attachments.some((attachment) => attachment.placeholder !== null && attachment.path === null)
+    || orphanImageMarkers.length > 0;
   const roomless = attachments.find((attachment) => attachment.state === "no-room");
   const agentLabel = agentDisplayLabel(agent);
   const offered = connected && answerHint === null && suggestion !== null ? suggestion : null;
@@ -805,8 +857,19 @@ export function Composer({
 
   const uploadQueue = useRef<Attachment[]>([]);
   const uploadsRunning = useRef(0);
+  const nextImageNumber = useRef(1);
   const barePick = useRef<string | null>(null);
-  const waitingMentions = useRef<{ id: number; path: string; name: string }[]>([]);
+  const waitingMentions = useRef<{ id: number; path: string; name: string; placeholder: string | null }[]>([]);
+
+  // Restored markers keep their numbers: a fresh attachment after a reload continues past them.
+  useEffect(() => {
+    if (!numberedImages) return;
+    for (const attachment of attachmentsRef.current) {
+      const match = attachment.placeholder === null ? null : /^\[Image #(\d+)\] $/u.exec(attachment.placeholder);
+      if (match !== null) nextImageNumber.current = Math.max(nextImageNumber.current, Number(match[1]) + 1);
+    }
+  }, [numberedImages]);
+
   const placeWaitingMentions = useCallback(() => {
     if (waitingMentions.current.length === 0) return;
     syncPlaces(textRef.current);
@@ -821,10 +884,10 @@ export function Composer({
     const waiting = waitingMentions.current.sort((a, b) => a.id - b.id);
     waitingMentions.current = [];
     const attached: string[] = [];
-    for (const [index, { id, path, name }] of waiting.entries()) {
+    for (const [index, { id, path, name, placeholder }] of waiting.entries()) {
       if (removedAttachments.current.has(id)) continue;
       const place = places.current.get(id);
-      const mention = imageMention(path);
+      const mention = placeholder ?? imageMention(path);
       /** where this path went in, once it went in */
       let inserted: PlacedMention | undefined;
       // no place: the draft it was pasted in was written over from elsewhere (syncPlaces), and the
@@ -878,8 +941,8 @@ export function Composer({
       }
       // no place: the draft it was picked in was replaced from elsewhere, and it goes into no other one
       if (inserted === undefined) { takeOut([id]); continue; }
-      setAttachments((current) => current.map((item) => (item.id === id ? { ...item, path, state: "ready" } : item)));
-      attached.push(t("{name} attached", { name }));
+      setAttachments((current) => current.map((item) => (item.id === id ? { ...item, path: path || item.path, state: placeholder !== null && path === "" ? (item.state === "error" ? "error" : "uploading") : "ready" } : item)));
+      if (path !== "") attached.push(t("{name} attached", { name }));
     }
     if (attached.length > 0) announce(attached.join(" "));
   }, [announce, insertMention, readSelection, syncPlaces, t, takeOut]);
@@ -921,22 +984,36 @@ export function Composer({
     while (mounted.current && uploadsRunning.current < UPLOADS_AT_ONCE && uploadQueue.current.length > 0) {
       const attachment = uploadQueue.current.shift()!;
       if (removedAttachments.current.has(attachment.id)) continue;
+      // a restored attachment is already ready and never re-queued, so a fileless one here is nothing to upload
+      if (attachment.file === undefined) continue;
+      const file = attachment.file;
       uploadsRunning.current += 1;
-      void normalizeComposerImageFile(attachment.file)
+      void normalizeComposerImageFile(file)
         .then((preview) => {
           if (!mounted.current || removedAttachments.current.has(attachment.id)) return;
-          if (preview !== attachment.file && !attachmentPreviews.current.has(attachment.id)) {
+          if (preview !== file && !attachmentPreviews.current.has(attachment.id)) {
             const previewUrl = URL.createObjectURL(preview);
             attachmentPreviews.current.set(attachment.id, previewUrl);
             setAttachments((current) => current.map((item) => item.id === attachment.id ? { ...item, previewUrl } : item));
           }
           // If JPEG preparation fails, it must still have the original file and type.
-          return onUploadImage(preview.type === "image/jpeg" ? attachment.file : preview);
+          return onUploadImage(preview.type === "image/jpeg" ? file : preview);
         })
         .then(
           (path) => {
             if (path === undefined || !mounted.current || removedAttachments.current.has(attachment.id)) return;
-            waitingMentions.current.push({ id: attachment.id, path, name: attachment.file.name });
+            const waiting = waitingMentions.current.find((item) => item.id === attachment.id);
+            if (waiting) {
+              waiting.path = path;
+              setAttachments((current) => current.map((item) => item.id === attachment.id ? { ...item, path } : item));
+              return;
+            }
+            if (placed.current.has(attachment.id)) {
+              setAttachments((current) => current.map((item) => item.id === attachment.id ? { ...item, path, state: "ready" } : item));
+              announce(t("{name} attached", { name: attachment.name }));
+              return;
+            }
+            waitingMentions.current.push({ id: attachment.id, path, name: attachment.name, placeholder: null });
             placeWaitingMentions();
           },
           (error: unknown) => {
@@ -957,7 +1034,7 @@ export function Composer({
           pumpUploads();
         });
     }
-  }, [onUploadImage, placeWaitingMentions]);
+  }, [announce, onUploadImage, placeWaitingMentions, t]);
 
   /** where a paste or pick is made: the caret or the selection's start, or where an IME composition still in progress began */
   const placeHere = useCallback(() => (composingRef.current ? compositionStart.current : readSelection().start), [readSelection]);
@@ -978,8 +1055,10 @@ export function Composer({
         return {
           id,
           file,
+          name: file.name,
           previewUrl,
           path: null,
+          placeholder: numberedImages && file.type.startsWith("image/") ? imagePlaceholder(nextImageNumber.current++) : null,
           state: "uploading",
           leftOut,
         };
@@ -988,10 +1067,18 @@ export function Composer({
       for (const { id } of added) places.current.set(id, place);
       setAttachments((current) => [...current, ...added]);
       setNote(leftOut);
+      // The short marker is available at once, not after a round trip. Its path joins the attachment
+      // in the background and Send waits for it, so a bare marker can never reach the agent.
+      if (numberedImages) {
+        waitingMentions.current.push(...added.filter((attachment) => attachment.placeholder !== null).map((attachment) => ({
+          id: attachment.id, path: "", name: attachment.name, placeholder: attachment.placeholder,
+        })));
+        placeWaitingMentions();
+      }
       uploadQueue.current.push(...added);
       pumpUploads();
     },
-    [pumpUploads, syncPlaces, t],
+    [numberedImages, placeWaitingMentions, pumpUploads, syncPlaces, t],
   );
 
   useEffect(() => {
@@ -1033,11 +1120,25 @@ export function Composer({
     }
   }, [movePlaces, placeWaitingMentions, releasePreview, setText, syncPlaces]);
 
+  // Keep the ready numbered attachments beside the draft so a reload restores the mapping. An empty
+  // list (sent or removed) takes the key with it; a pane that stopped numbering has no use for one.
+  useEffect(() => {
+    if (!numberedImages) {
+      writeComposerImages(draftKey, []);
+      return;
+    }
+    const stored = attachments
+      .filter((attachment): attachment is Attachment & { placeholder: string; path: string } =>
+        attachment.placeholder !== null && attachment.path !== null)
+      .map((attachment) => ({ marker: attachment.placeholder, path: attachment.path, name: attachment.name }));
+    writeComposerImages(draftKey, stored);
+  }, [attachments, draftKey, numberedImages]);
+
   /** `clearDraft`: the terminal draft a DraftRefusal named, which the user asked to clear and send over;
    * `sendAnyway`: the user saw the box a DraftRefusal showed and sends over it; `now`: Ctrl+Enter; `hold`: Alt+Enter. */
   const send = useCallback((clearDraft?: string, sendAnyway = false, now = false, hold = false): boolean => {
     if (composingRef.current) return false;
-    if (viewOnly || !connected || uploading || roomless || sending || (text.trim().length === 0 && carried.length === 0)) return false;
+    if (viewOnly || !connected || imagesNotReady || roomless || sending || (text.trim().length === 0 && carried.length === 0)) return false;
     if (terminalTyped?.name === "resume" && onOpenHistory) { setMenuDismissed(true); onOpenHistory(); return true; }
     // `/btw <question>` asks beside the conversation and never enters it; OMP answers its own /btw in its terminal
     const side = agent !== null && kind !== "omp" ? sideQuestionOf(text) : null;
@@ -1054,7 +1155,8 @@ export function Composer({
     }
     // the pick alone, unchanged: its space only closed the menu here, and OpenCode would send `/new ` as a prompt
     const picked = carried.length === 0 && text === barePick.current && /^\/\S+ $/u.test(text);
-    const message = carried.length > 0 ? messageWithComments(carried, text) : picked ? text.trimEnd() : text;
+    const displayMessage = carried.length > 0 ? messageWithComments(carried, text) : picked ? text.trimEnd() : text;
+    const message = expandImagePlaceholders(displayMessage, attachments);
     if (message.length > MAX_COMPOSER_CHARS) { setNote(t("Too long with the comments: remove a comment or shorten the message.")); return false; }
     const sentComments = carried;
     const sent = text;
@@ -1107,9 +1209,9 @@ export function Composer({
       try {
         // a message with comments goes only to an agent: a shell would read `> quote` as a redirect
         const agentOnly = sentComments.length > 0 || composerDrafts.isAgentOnly(draftKey);
-        const result = now ? onSend(message, clearDraft, sendAnyway, agentOnly, true)
-          : hold ? onSend(message, clearDraft, sendAnyway, agentOnly, false, true)
-          : agentOnly ? onSend(message, clearDraft, sendAnyway, true) : onSend(message, clearDraft, sendAnyway);
+        const result = now ? onSend(message, clearDraft, sendAnyway, agentOnly, true, false, displayMessage)
+          : hold ? onSend(message, clearDraft, sendAnyway, agentOnly, false, true, displayMessage)
+          : agentOnly ? onSend(message, clearDraft, sendAnyway, true, false, false, displayMessage) : onSend(message, clearDraft, sendAnyway, false, false, false, displayMessage);
         if (!(result instanceof Promise)) { settle(result); ended(); return true; }
         void result.then(settle).catch(() => { if (mounted.current) setNote(t("Not confirmed. Check the terminal before sending again.")); }).finally(ended);
       } catch {
@@ -1127,7 +1229,7 @@ export function Composer({
     return underSendLock(draftKey, () => {
       try { return claim(); } finally { release(); }
     });
-  }, [agent, askSideQuestion, attachments, closeSideQuestion, carried, commentsKey, connected, dictation.forget, draftKey, forgetErased, kind, machineId, movePlaces, onClaim, onOpenHistory, onSend, paneId, releasePreview, replaceText, roomless, sending, syncPlaces, t, terminalTyped, text, uploading, viewOnly]);
+  }, [agent, askSideQuestion, attachments, closeSideQuestion, carried, commentsKey, connected, dictation.forget, draftKey, forgetErased, kind, machineId, movePlaces, onClaim, onOpenHistory, onSend, paneId, releasePreview, replaceText, roomless, sending, syncPlaces, t, terminalTyped, text, imagesNotReady, viewOnly]);
   /** a side question's answer put in the box, quoted, after what is there: the person sends it, or not */
   const addToMessage = useCallback((quoted: string) => {
     const current = textRef.current.trimEnd();
@@ -1424,7 +1526,7 @@ export function Composer({
       ? failed.failure.detail
       : null;
   const noteLine = note === null ? null : typeof note === "string" ? note : "failure" in note
-    ? [failedReason === null ? t("{name} could not be attached", { name: note.attachment.file.name }) : t("{name} could not be attached: {reason}", { name: note.attachment.file.name, reason: failedReason }), note.attachment.leftOut].filter((part) => part !== null).join(" ")
+    ? [failedReason === null ? t("{name} could not be attached", { name: note.attachment.name }) : t("{name} could not be attached: {reason}", { name: note.attachment.name, reason: failedReason }), note.attachment.leftOut].filter((part) => part !== null).join(" ")
     : note.note;
   useLayoutEffect(fitStatus, [fitStatus, agent, shownModel, shownEffort, paneModel.state !== null, metadata?.permission_mode,
     metadata?.context?.window, mobile, usageCaption, usage?.problem, hintText, dictation.shown, backgroundTasks,
@@ -1510,7 +1612,7 @@ export function Composer({
             ? offersRetry(note.failure) && <button type="button" className="composer-note-action" disabled={!connected} onClick={() => retryUpload(note.attachment)}>{t("Try again")}</button>
             : <div className="composer-note-actions">
               {"draft" in note && <button type="button" className="composer-note-action" disabled={!connected || sending} onClick={() => sendDraft(note.draft)}>{t("Send it")}</button>}
-              <button type="button" className="composer-note-action" disabled={!connected || uploading || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
+              <button type="button" className="composer-note-action" disabled={!connected || imagesNotReady || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
                 onClick={() => "draft" in note ? send(note.draft) : send(undefined, true)}>{"draft" in note ? t("Clear it and send") : t("Send anyway")}</button>
             </div>)}
         </div>
@@ -1652,12 +1754,21 @@ export function Composer({
         <p className="visually-hidden" role="alert">{filesFailedShown ? t("Couldn't load suggestions. Keep typing to try again.") : null}</p>
         <p className="visually-hidden" aria-live="polite">{announcement && <span key={announcement.id}>{announcement.text}</span>}</p>
 
+        {orphanImageMarkers.length > 0 && (
+          <div className="composer-note" role="alert">
+            <TriangleAlert className="composer-note-icon" aria-hidden="true" />
+            <div className="composer-note-text">
+              {t("{marker} in this draft no longer has an attached image. Remove the marker, or attach the image again.", { marker: orphanImageMarkers[0]! })}
+            </div>
+          </div>
+        )}
+
         {attachments.length > 0 && (
           <div className="composer-attachments" aria-label={t("Attached files")}>
             {attachments.map((attachment) => (
               <div className={`composer-attachment is-${attachment.state}`} key={attachment.id}>
-                {attachment.previewUrl ? <img src={attachment.previewUrl} alt={attachment.file.name} />
-                  : <span className="composer-attachment-file" title={attachment.file.name}><FileText aria-hidden="true" /><span>{attachment.file.name}</span></span>}
+                {attachment.previewUrl ? <img src={attachment.previewUrl} alt={attachment.name} />
+                  : <span className="composer-attachment-file" title={attachment.name}><FileText aria-hidden="true" /><span>{attachment.name}</span></span>}
                 <span className="composer-attachment-state">
                   {/* a tile that failed or has no room shows the glyph alone: the line above or below the box
                       already says what happened, once */}
@@ -1665,7 +1776,7 @@ export function Composer({
                     ? <><TriangleAlert aria-hidden="true" /><span className="visually-hidden">{t(attachment.state === "error" ? "Failed" : "No room")}</span></>
                     : t(attachment.state === "uploading" ? "Uploading" : "Attached")}
                 </span>
-                <button type="button" aria-label={t("Remove {file}", { file: attachment.file.name })} onClick={() => removeAttachment(attachment)}>
+                <button type="button" aria-label={t("Remove {file}", { file: attachment.name })} onClick={() => removeAttachment(attachment)}>
                   <X aria-hidden="true" />
                 </button>
               </div>
@@ -1845,7 +1956,7 @@ export function Composer({
               aria-label={t("Send message")}
               title={sending ? t("Sending…") : t("Send message")}
               aria-busy={sending || undefined}
-              disabled={viewOnly || !connected || uploading || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
+              disabled={viewOnly || !connected || imagesNotReady || roomless !== undefined || sending || (text.trim().length === 0 && carried.length === 0)}
               // focus stays in the text box: leaving it closes the soft keyboard and moves the button
               // out from under the tap before the click lands
               onPointerDown={(event) => event.preventDefault()}

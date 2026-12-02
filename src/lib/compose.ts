@@ -196,6 +196,29 @@ function characterStart(text: string, index: number): number {
 /** One edit of the message: `removed` characters at `start` gave way to `inserted` ones */
 export interface TextEdit { readonly start: number; readonly removed: number; readonly inserted: number }
 
+/** Claude Code's short image marker in a numbered-image composer draft. */
+export function imagePlaceholder(number: number): string {
+  return `[Image #${number}] `;
+}
+
+/**
+ * Claude recognizes absolute image paths in a bracketed paste and moves them into its own
+ * attachment buffer, where they become real [Image #N] markers. Keep the prose first: Claude
+ * splits a paste at spaces before absolute paths, so paths after it are recognized while an
+ * `@path`, a quoted path, or prose after a path is only ordinary text.
+ */
+export function expandImagePlaceholders(text: string, images: readonly { placeholder: string | null; path: string | null }[]): string {
+  const paths: string[] = [];
+  let message = text;
+  for (const image of images) {
+    if (image.placeholder === null || image.path === null || !message.includes(image.placeholder.trimEnd())) continue;
+    message = message.replaceAll(image.placeholder, "").replaceAll(image.placeholder.trimEnd(), "");
+    paths.push(image.path);
+  }
+  if (paths.length === 0) return message;
+  return `${message.trimEnd()}${message.trimEnd() ? " " : ""}${paths.join(" ")}`;
+}
+
 /**
  * The edit that turned `before` into `after` (#3216), as the box made it: the selection it replaced
  * (`selected`, read before the edit) and the caret it left. When those do not describe it (an IME,

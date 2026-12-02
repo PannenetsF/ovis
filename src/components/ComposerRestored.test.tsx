@@ -66,12 +66,12 @@ it("sends a restored message with a `> ` quote line only to an agent", async () 
 });
 
 it("sends any other restored message as before (control)", async () => {
-  expect(await resendRestored("Keep this backup")).toEqual([undefined]);
+  expect(await resendRestored("Keep this backup")).toEqual([false]);
 });
 
 it.each([
   ["Ctrl+Enter", { ctrlKey: true }, [true]],
-  ["Enter", {}, [undefined]],
+  ["Enter", {}, [false]],
   ["Cmd+Enter", { metaKey: true }, []],
 ] as const)("%s in the box sends now only for Ctrl", async (_name, keys, expected) => {
   const calls: unknown[][] = [];
@@ -110,8 +110,8 @@ async function pressIn(keys: Parameters<typeof keyDown>[0], agentStatus: "workin
 for (const agentStatus of ["working", "idle"] as const) {
   it.each([
     ["Alt+Enter", { altKey: true }, [[false, true]]],
-    ["Enter", {}, [[undefined, undefined]]],
-    ["Ctrl+Enter", { ctrlKey: true }, [[true, undefined]]],
+    ["Enter", {}, [[false, false]]],
+    ["Ctrl+Enter", { ctrlKey: true }, [[true, false]]],
     ["Shift+Enter", { shiftKey: true }, []],
     ["Ctrl+Alt+Enter", { ctrlKey: true, altKey: true }, []],
     ["Alt+Shift+Enter", { altKey: true, shiftKey: true }, []],
@@ -135,7 +135,7 @@ it.each([
     expect(composerDrafts.read(draftKey).text).toBe("keep this for later");
     await page.render(null);
   }
-  if (enterSends === true || layout === "narrow") expect(await pressIn({}, "working", layout, enterSends)).toEqual([[undefined, undefined]]);
+  if (enterSends === true || layout === "narrow") expect(await pressIn({}, "working", layout, enterSends)).toEqual([[false, false]]);
 });
 
 // #3460: with Enter sends off, Ctrl/Cmd+Enter sends but not with Alt held: AltGr (Ctrl+Alt on Windows) and Cmd+Option
@@ -143,10 +143,10 @@ it.each([
 it.each([
   ["Ctrl+Alt+Enter with Enter sends off", { ctrlKey: true, altKey: true }, false, []],
   ["Cmd+Option+Enter with Enter sends off", { metaKey: true, altKey: true }, false, []],
-  ["Ctrl+Enter with Enter sends off", { ctrlKey: true }, false, [[undefined, undefined]]],
-  ["Cmd+Enter with Enter sends off", { metaKey: true }, false, [[undefined, undefined]]],
+  ["Ctrl+Enter with Enter sends off", { ctrlKey: true }, false, [[false, false]]],
+  ["Cmd+Enter with Enter sends off", { metaKey: true }, false, [[false, false]]],
   ["Ctrl+Alt+Enter where Enter sends", { ctrlKey: true, altKey: true }, true, []],
-  ["Enter where Enter sends", {}, true, [[undefined, undefined]]],
+  ["Enter where Enter sends", {}, true, [[false, false]]],
 ] as const)("%s sends only without Alt", async (_name, keys, enterSends, expected) => {
   expect(await pressIn(keys, "working", "desktop", enterSends)).toEqual(expected.map((call) => [...call]));
   expect(prevented).toBe(expected.length > 0);

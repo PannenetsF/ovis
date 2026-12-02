@@ -39,6 +39,8 @@ export const COMMAND_PREFIX = "ovis:composer-command:";
 const VIEW_PREFIX = "ovis:view:";
 /** a message box's agent-only mark (lib/composerDraft.ts), which goes with its draft */
 const AGENT_ONLY_PREFIX = "ovis:composer-agent-only:";
+/** a numbered draft's ready image mappings (lib/composerImages.ts): pane state, but no text to recover */
+const IMAGES_PREFIX = "ovis:composer-images:";
 const RECORD_PREFIX = "ovis:pane-lifetime:";
 const RETIRED_PREFIX = "ovis:pane-lifetimes-retired:";
 const RETIRED_KEPT = 16;
@@ -53,7 +55,7 @@ export function paneStateKey(key: string): { machineId: string; paneId: string; 
   const lease = marker !== undefined;
   const rest = marker ? key.slice(marker.length) : key;
   const draft = KINDS.find(([prefix]) => rest.startsWith(prefix));
-  const prefix = draft?.[0] ?? (lease ? null : [VIEW_PREFIX, AGENT_ONLY_PREFIX].find((other) => rest.startsWith(other)) ?? null);
+  const prefix = draft?.[0] ?? (lease ? null : [VIEW_PREFIX, AGENT_ONLY_PREFIX, IMAGES_PREFIX].find((other) => rest.startsWith(other)) ?? null);
   if (prefix === null) return null;
   const owner = rest.slice(prefix.length);
   const kind = lease || !draft ? null : draft[1];
