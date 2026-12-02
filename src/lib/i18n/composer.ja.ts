@@ -57,6 +57,7 @@ export const COMPOSER_JA: Record<string, string> = {
   "Reasoning {effort}": "推論 {effort}",
   "Plan mode": "プランモード",
   "Uploading file…": "ファイルをアップロードしています…",
+  "{marker} in this draft no longer has an attached image. Remove the marker, or attach the image again.": "この下書きの {marker} には添付画像がありません。マーカーを削除するか、画像を添付し直してください。",
   "{max}-character limit · {count} over": "{max} 文字の上限 · {count} 文字超過",
   "{max}-character limit": "{max} 文字の上限",
   "{count} characters left": "残り {count} 文字",

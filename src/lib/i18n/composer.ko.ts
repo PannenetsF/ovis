@@ -57,6 +57,7 @@ export const COMPOSER_KO: Record<string, string> = {
   "Reasoning {effort}": "추론 {effort}",
   "Plan mode": "플랜 모드",
   "Uploading file…": "파일 올리는 중…",
+  "{marker} in this draft no longer has an attached image. Remove the marker, or attach the image again.": "이 초안의 {marker} 에 연결된 이미지가 더 이상 없습니다. 마커를 지우거나 이미지를 다시 첨부하세요.",
   "{max}-character limit · {count} over": "{max}자 한도 · {count}자 넘침",
   "{max}-character limit": "{max}자 한도",
   "{count} characters left": "{count}자 남음",

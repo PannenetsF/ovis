@@ -180,6 +180,29 @@ export function imageMention(path: string): string {
   return `@${path} `;
 }
 
+/** Claude Code's short image marker in a numbered-image composer draft. */
+export function imagePlaceholder(number: number): string {
+  return `[Image #${number}] `;
+}
+
+/**
+ * Claude recognizes absolute image paths in a bracketed paste and moves them into its own
+ * attachment buffer, where they become real [Image #N] markers. Keep the prose first: Claude
+ * splits a paste at spaces before absolute paths, so paths after it are recognized while an
+ * `@path`, a quoted path, or prose after a path is only ordinary text.
+ */
+export function expandImagePlaceholders(text: string, images: readonly { placeholder: string | null; path: string | null }[]): string {
+  const paths: string[] = [];
+  let message = text;
+  for (const image of images) {
+    if (image.placeholder === null || image.path === null || !message.includes(image.placeholder)) continue;
+    message = message.replaceAll(image.placeholder, "");
+    paths.push(image.path);
+  }
+  if (paths.length === 0) return message;
+  return `${message.trimEnd()}${message.trimEnd() ? " " : ""}${paths.join(" ")}`;
+}
+
 /**
  * Where an attached file's mention goes: at the start of the message, after a leading `/command`
  * (it must stay first to be one), and after the mentions of files picked before it in the same

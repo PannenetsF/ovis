@@ -57,6 +57,7 @@ export const COMPOSER_ZH: Record<string, string> = {
   "Reasoning {effort}": "推理 {effort}",
   "Plan mode": "计划模式",
   "Uploading file…": "正在上传文件…",
+  "{marker} in this draft no longer has an attached image. Remove the marker, or attach the image again.": "此草稿中的 {marker} 已没有对应的附加图片。请删除该标记，或重新附加图片。",
   "{max}-character limit · {count} over": "{max} 字上限 · 超出 {count} 字",
   "{max}-character limit": "{max} 字上限",
   "{count} characters left": "还剩 {count} 个字符",

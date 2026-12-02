@@ -1329,6 +1329,7 @@ export function PaneTerminal({
           onClaim={onSendClaim}
           onAbort={abortTurn}
           onUploadImage={uploadImage}
+          numberedImages={agent === "claude"}
         />
       )}
       {/* In the terminal lens the input line and the masked input float over the grid's last rows
