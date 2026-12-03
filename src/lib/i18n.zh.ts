@@ -51,6 +51,7 @@ const BASE: Record<string, string> = {
   "Hide on this device": "在此设备上隐藏",
   "{agent} needs input in {workspace}": "{workspace} 中的 {agent} 正在等待输入",
   "{agent} finished in {workspace}": "{workspace} 中的 {agent} 已完成工作",
+  "No project": "没有项目",
   "Type the number": "输入数字",
   "A key may not have reached the terminal: the connection ended before it was confirmed.": "按键可能未送达终端：确认之前连接已断开。",
   "Open PC": "打开 PC",

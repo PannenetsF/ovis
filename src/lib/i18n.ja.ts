@@ -49,6 +49,7 @@ const BASE: Record<string, string> = {
   "Hide on this device": "このデバイスで非表示",
   "{agent} needs input in {workspace}": "{workspace} の {agent} が入力を待っています",
   "{agent} finished in {workspace}": "{workspace} の {agent} が作業を完了しました",
+  "No project": "プロジェクトなし",
   "Type the number": "番号を入力",
   "A key may not have reached the terminal: the connection ended before it was confirmed.": "キーがターミナルに届いていない可能性があります: 確認される前に接続が切れました。",
   "Open PC": "PC を開く",

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { paneTokenRuleMatches, paneTokenValues, type AgentRowTokens } from "./pane-tokens.ts";
+import { paneProject, paneTokenRuleMatches, paneTokenValues, type AgentRowTokens } from "./pane-tokens.ts";
 
 describe("paneTokenValues", () => {
   const tokens = { quota: "5h 95% · Wk 67%", summary: "reviewing auth", progress: "40% 12m" };
@@ -52,6 +52,22 @@ describe("paneTokenValues", () => {
     expect(paneTokenValues(layout, null, { quota: "unknown", progress: "40% 12m" })).toEqual(["40% 12m", "unknown"]);
     expect(paneTokenValues(layout, null, { quota: "5h 95%", progress: "40% 12m" })).toEqual(["5h 95%", "40% 12m"]);
   });
+
+  test("an icon-font-only glyph is left out, whether the config names rows or not", () => {
+    // herdr-radar's TUI logo (U+E1A0) and state (U+E1C2); one padded with spaces and a zero-width space
+    const logo = String.fromCharCode(0xe1a0);
+    const state = String.fromCharCode(0xe1c2);
+    const zeroWidthSpace = String.fromCharCode(0x200b);
+    const tokens = { logo_working: logo, state_working: state, logo_stale: `${zeroWidthSpace}  ${logo}`, summary: "reviewing auth" };
+    expect(paneTokenValues(null, "claude", tokens)).toEqual(["reviewing auth"]);
+    const layout: AgentRowTokens = { rows: [{ name: "logo_working" }, { name: "state_working" }, { name: "summary" }], by_agent: {} };
+    expect(paneTokenValues(layout, "claude", tokens)).toEqual(["reviewing auth"]);
+  });
+
+  test("a glyph mixed with real text still shows, since the words carry the meaning", () => {
+    const logo = String.fromCharCode(0xe1a0);
+    expect(paneTokenValues(null, "claude", { mark: `${logo} build`, plain: "ok" })).toEqual([`${logo} build`, "ok"]);
+  });
 });
 
 describe("paneTokenRuleMatches", () => {
@@ -78,5 +94,32 @@ describe("paneTokenRuleMatches", () => {
 
   test("a rule without a condition matches nothing", () => {
     expect(paneTokenRuleMatches({ hide: true }, "anything")).toBe(false);
+  });
+});
+
+describe("paneProject", () => {
+  test("names the hp_project the pane carries, trimmed", () => {
+    expect(paneProject({ hp_project: " lagrange-system " })).toBe("lagrange-system");
+    // a blank hp_project is no name, so the coarse stamp gets its turn
+    expect(paneProject({ hp_project: "  ", dn_group: "machine-abc-nix-hm!1!wY:p1" })).toBe("nix-hm");
+  });
+
+  test("falls back to the project encoded in dn_group when hp_project is absent", () => {
+    expect(paneProject({ dn_group: "machine-7f33-lagrange-system!1!wY:p1" })).toBe("lagrange-system");
+    // the project slug may itself contain dashes; only the machine prefix and the !<n>! suffix are structural
+    expect(paneProject({ dn_group: "machine-m1-a-b-c!42!t1" })).toBe("a-b-c");
+  });
+
+  test("says nothing where neither stamp names a project", () => {
+    expect(paneProject({ dn_group: "not-a-group-stamp" })).toBeNull();
+    // dot-nix's fallback sink for hand-opened workspaces (`zz-manual-<ws>`) is not a project
+    expect(paneProject({ dn_group: "machine-7f33-zz-manual-w2!1!w2:p1" })).toBeNull();
+    expect(paneProject({})).toBeNull();
+    expect(paneProject(null)).toBeNull();
+    expect(paneProject(undefined)).toBeNull();
+  });
+
+  test("never lets dn_group override hp_project", () => {
+    expect(paneProject({ hp_project: "nix-hm", dn_group: "machine-m1-lagrange-system!1!x" })).toBe("nix-hm");
   });
 });

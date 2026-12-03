@@ -53,6 +53,66 @@ export function isBackgroundRole(value: unknown): boolean {
   return typeof value === "string" && asciiLower(value.trim()) === "background";
 }
 
+/**
+ * The token herdr-projects stamps on every pane it starts: `hp_role` is `coordinator` or `session`
+ * for a pane a person drives, and `thread` for a follow-up a coordinator or session started. Kept
+ * apart from `role`, whose `background` value herdr's own launchers set.
+ */
+export const PROJECT_ROLE_TOKEN = "hp_role";
+
+/** Whether herdr-projects files a pane as a thread (a follow-up of a primary pane). */
+export function isThreadRole(value: unknown): boolean {
+  return typeof value === "string" && asciiLower(value.trim()) === "thread";
+}
+
+/**
+ * Whether herdr-projects filed the pane as one a person drives: `hp_role=coordinator` or
+ * `hp_role=session` (any case, spaces around it ignored). A pane with any other value, or none,
+ * is not one — herdr-projects' strict primary rule (its pf.22), so a hand-started or untagged
+ * pane never becomes a row of its own in the people's part.
+ */
+export function isPrimaryRole(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const role = asciiLower(value.trim());
+  return role === "coordinator" || role === "session";
+}
+
+/**
+ * The coarser stamp herdr-projects also writes: `dn_session` is `thread` for a follow-up and
+ * `manual` for a pane a person opened. Older or hand-driven panes carry this without an
+ * `hp_role`, so it is a fallback when deciding a pane's part, never an override of `hp_role`.
+ */
+export const SESSION_KIND_TOKEN = "dn_session";
+
+/** Whether the coarse `dn_session` stamp says this pane is a thread. */
+export function isThreadSessionKind(value: unknown): boolean {
+  return typeof value === "string" && asciiLower(value.trim()) === "thread";
+}
+
+/**
+ * The project herdr-projects files a pane under, in the token it stamps for that (`hp_project`).
+ * A pane started outside herdr-projects has none of those: the coarser `dn_group` stamp still
+ * encodes the project (`machine-<id>-<project>!<n>!…`), so it is the fallback, never an override.
+ */
+export const PROJECT_TOKEN = "hp_project";
+
+const GROUP_TOKEN = "dn_group";
+const GROUP_PROJECT = /^machine-[^-]+-(.+?)!\d+!/;
+const MANUAL_GROUP_SLUG = /^zz-manual-/;
+
+/** The project a pane's tokens name, or null where neither stamp names one. */
+export function paneProject(tokens: Readonly<Record<string, unknown>> | null | undefined): string | null {
+  if (!tokens) return null;
+  const named = tokens[PROJECT_TOKEN];
+  if (typeof named === "string" && named.trim()) return named.trim();
+  const group = tokens[GROUP_TOKEN];
+  if (typeof group === "string") {
+    const parsed = GROUP_PROJECT.exec(group)?.[1] ?? null;
+    return parsed !== null && !MANUAL_GROUP_SLUG.test(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /** Whether a rule's condition holds for a token's whole value, as herdr's sidebar tests it. */
 export function paneTokenRuleMatches(rule: PaneTokenRule, value: string): boolean {
   if (rule.gt !== undefined || rule.lt !== undefined) {
@@ -72,20 +132,53 @@ export function paneTokenSpecs(layout: AgentRowTokens | null, agent: string | nu
   return (layout && agent !== null && Object.hasOwn(layout.by_agent, agent) ? layout.by_agent[agent] : undefined) ?? layout?.rows ?? null;
 }
 
-/** The values are text the row writes as it is, never markup. */
+/** The private-use areas icon fonts (Nerd Font, herdr-radar's agent-icon face) put their glyphs in. */
+const ICON_FONT_GLYPH = /[\u{E000}-\u{F8FF}\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/u;
+/** A glyph plus only spacing and zero-width/selector marks: the whole of an icon-only token value. */
+const GLYPH_VALUE_NON_TEXT = /[\s\u{200B}-\u{206F}\u{FE00}-\u{FE0F}\u{E000}-\u{F8FF}\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]/gu;
+
+/**
+ * Whether a token value is only an icon-font glyph, never words. herdr-radar reports its sidebar
+ * logo and state as private-use glyphs (`logo_working`, `state_idle_stale`, …) for herdr's TUI
+ * icon face; the web UI draws its own agent mark and status badge and has no face for that glyph,
+ * so an all-glyph value would show as a missing-glyph box and is left out. A glyph mixed with real
+ * text still shows, since the words carry meaning.
+ */
+function isGlyphOnlyValue(value: string): boolean {
+  return ICON_FONT_GLYPH.test(value) && value.replace(GLYPH_VALUE_NON_TEXT, "").length === 0;
+}
+
+/**
+ * What a pane's tokens say on its agent row, in the order the row draws them: the tokens the
+ * agent's herdr rows name, or every token (by name) where the config names none. A missing or
+ * blank token says nothing, and neither does one a matching rule hides, an icon-font-only glyph,
+ * nor, where the config names none, the background tag (`role=background`). A token the rows name twice
+ * is said once, at the first place whose rules leave it shown. The values are text the row writes as
+ * it is, never markup.
+ */
 export function paneTokenValues(layout: AgentRowTokens | null, agent: string | null, tokens: Readonly<Record<string, unknown>> | null | undefined): string[] {
   if (!tokens) return [];
   const valueOf = (name: string): string | null => {
     const value = Object.hasOwn(tokens, name) ? tokens[name] : undefined;
     return typeof value === "string" && value.trim() ? value : null;
   };
+  // an icon-font-only value carries no words the web row can draw: leave it for the TUI's face
+  const sayable = (name: string): string | null => {
+    const value = valueOf(name);
+    return value !== null && !isGlyphOnlyValue(value) ? value.trim() : null;
+  };
   const specs = paneTokenSpecs(layout, agent);
-  if (specs === null) return Object.keys(tokens).sort().flatMap((name) => name === ROLE_TOKEN && isBackgroundRole(tokens[name]) ? [] : valueOf(name)?.trim() ?? []);
+  // the background tag already says where the row stands: a row drawing every token leaves it out
+  if (specs === null) return Object.keys(tokens).sort().flatMap((name) => {
+    if (name === ROLE_TOKEN && isBackgroundRole(tokens[name])) return [];
+    const value = sayable(name);
+    return value === null ? [] : [value];
+  });
   const shown: string[] = [];
   const said = new Set<string>();
   for (const { name, rules } of specs) {
     if (said.has(name)) continue;
-    const value = valueOf(name);
+    const value = sayable(name);
     if (value === null || rules?.find((rule) => paneTokenRuleMatches(rule, value))?.hide) continue;
     said.add(name);
     shown.push(value.trim());

@@ -8,6 +8,7 @@ export const SETTINGS_ACCESS_KO: Record<string, string> = {
   "Devices and access": "기기와 접속",
   "Named agent groups": "에이전트 그룹 직접 만들기",
   "Agents under workspaces": "워크스페이스 아래에 에이전트",
+  "Group agents by project": "프로젝트별 에이전트 그룹",
   "Sign out of this PC": "이 PC에서 로그아웃",
   "This app": "이 앱",
   "Use the relay": "릴레이 사용",

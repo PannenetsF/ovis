@@ -3,7 +3,7 @@ import { Bell, BellOff, FolderInput, FolderOutput, Lock, LockOpen, Pause, Pin, P
 import type { Machine } from "../../shared/machines.ts";
 import { sidebarAgents } from "../../shared/agent-roster.ts";
 import { holdAcpChildren } from "../lib/api.ts";
-import { splitBackgroundRows, type AgentRow } from "../lib/agentRoster.ts";
+import { splitAgentRows, type AgentRow } from "../lib/agentRoster.ts";
 import { useHiddenMachines } from "../lib/hiddenMachines.ts";
 import { useT } from "../lib/i18n.ts";
 import { assignAgentGroup, liveGroupKeys, rowAgentGroup } from "../lib/namedAgentGroups.ts";
@@ -113,7 +113,8 @@ export function useAgentOwnMenu(machines: readonly Machine[], watching: boolean)
     const { machine, entry } = row;
     const key = sidebarPinKey(machine.id, entry.pane.pane_id);
     const isPinned = pinned.includes(key);
-    const background = groupNames.length > 0 && splitBackgroundRows([row], () => undefined, allRows).background.length > 0;
+    const parts = splitAgentRows([row], () => undefined, allRows);
+    const background = parts.background.length + parts.threads.length > 0;
     return agentOwnMenuItems({
       pinned: isPinned,
       locked: locked.has(key),

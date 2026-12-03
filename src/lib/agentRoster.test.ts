@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { Machine, MachineState } from "../../shared/machines.ts";
 import type { AgentStatus, HerdrPane, SessionSnapshot } from "../../shared/protocol.ts";
 import fixture from "../../site/demo/fixtures/machines.json";
-import { agentRoster, groupAgentRows, splitBackgroundRows, type AgentRow } from "./agentRoster.ts";
+import { agentRoster, groupAgentRows, projectGroups, splitAgentRows, type AgentRow } from "./agentRoster.ts";
 import { sidebarPinKey } from "./sidebarPins.ts";
 import { stateSeqs } from "./sidebarOrder.ts";
 
@@ -10,7 +10,7 @@ const template = fixture.machines[0]!.snapshot as SessionSnapshot;
 const templatePane = template.panes.find((pane) => pane.agent) ?? template.panes[0]!;
 const workspace = template.workspaces[0]!;
 
-function machine(id: string, state: MachineState, panes: [id: string, status: AgentStatus, parent?: string, tokens?: Record<string, string>][]): Machine {
+function machine(id: string, state: MachineState, panes: [id: string, status: AgentStatus, parent?: string, tokens?: Record<string, string | null>][]): Machine {
   const snapshot: SessionSnapshot = {
     ...template,
     panes: panes.map(([pane_id, agent_status, parent, tokens]): HerdrPane => ({ ...templatePane, pane_id, agent_status, workspace_id: workspace.workspace_id, agent: "claude", background_wait: undefined, tokens: tokens ?? {}, ...(parent ? { parent_pane_id: parent } : {}) })),
@@ -94,7 +94,7 @@ describe("agent roster", () => {
   describe("apart from background agents", () => {
     const background = { role: "background" };
     const parts = (machines: Machine[]) => {
-      const { people, background: rest } = splitBackgroundRows(agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest,
+      const { people, background: rest } = splitAgentRows(agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest,
         ({ machine, entry }) => machine.state === "connected" ? entry.pane.agent_status : undefined);
       return { people: people.map(({ machine, entry }) => `${machine.id}/${entry.pane.pane_id}`), background: rest.map(({ machine, entry }) => `${machine.id}/${entry.pane.pane_id}`) };
     };
@@ -113,7 +113,7 @@ describe("agent roster", () => {
     });
     it("looks up a helper's agent among every row, so a helper of a pinned or filtered-out background agent stays background", () => {
       const all = agentRoster([machine("local", "connected", [["w1", "working", undefined, background], ["h", "working", "w1"], ["a", "idle"]])], { byActivity: false, seqs: () => new Map(), pinned: [sidebarPinKey("local", "w1")] });
-      const { people, background: rest } = splitBackgroundRows(all.rest, ({ entry }) => entry.pane.agent_status, [...all.pinned, ...all.rest]);
+      const { people, background: rest } = splitAgentRows(all.rest, ({ entry }) => entry.pane.agent_status, [...all.pinned, ...all.rest]);
       expect({ people: people.map(({ entry }) => entry.pane.pane_id), background: rest.map(({ entry }) => entry.pane.pane_id) }).toEqual({ people: ["a"], background: ["h"] });
     });
 
@@ -125,6 +125,90 @@ describe("agent roster", () => {
     it("lays out the people's rows anew too, a blocked helper of a background helper standing as a root", () => {
       const machines = [machine("local", "connected", [["a", "idle"], ["b", "working", "a", background], ["c", "blocked", "b"], ["d", "working", "a"]])];
       expect(parts(machines)).toEqual({ people: ["local/a", "local/d", "local/c"], background: ["local/b"] });
+    });
+  });
+
+  describe("apart from herdr-projects' threads", () => {
+    const thread = { hp_role: "thread" };
+    const parts = (machines: Machine[]) => {
+      const split = splitAgentRows(agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest,
+        ({ machine, entry }) => machine.state === "connected" ? entry.pane.agent_status : undefined);
+      const keys = (rows: AgentRow[]) => rows.map(({ machine, entry }) => `${machine.id}/${entry.pane.pane_id}`);
+      return { people: keys(split.people), threads: keys(split.threads), background: keys(split.background), hidden: keys(split.hidden) };
+    };
+
+    it("moves hp_role=thread panes, and the helpers they started, to the threads part in their order", () => {
+      // hp_role is matched in any case, with the spaces around it ignored, as role=background is
+      const machines = [machine("local", "connected", [["a", "idle"], ["t1", "working", undefined, thread], ["h", "working", "t1"], ["b", "working"], ["t2", "done", undefined, { hp_role: " Thread " }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a", "local/b"], threads: ["local/t1", "local/h", "local/t2"], background: [], hidden: [] });
+    });
+
+    it("keeps a thread that needs the reader with the people's rows, as a background one is kept", () => {
+      const machines = [machine("local", "connected", [["a", "idle"], ["t1", "blocked", undefined, thread], ["t2", "working", undefined, thread]])];
+      expect(parts(machines)).toEqual({ people: ["local/a", "local/t1"], threads: ["local/t2"], background: [], hidden: [] });
+    });
+
+    it("reads role=background before hp_role, so a pane tagged both stands with the background agents", () => {
+      const machines = [machine("local", "connected", [["a", "idle"], ["x", "working", undefined, { role: "background", hp_role: "thread" }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a"], threads: [], background: ["local/x"], hidden: [] });
+    });
+
+    it("takes a row whose own tokens name no role from the first tagged agent above it", () => {
+      // a coordinator-tagged pane's helper is a person's row; a thread's helper is a thread
+      const machines = [machine("local", "connected", [["c", "idle", undefined, { hp_role: "coordinator" }], ["h1", "working", "c"], ["t", "working", undefined, thread], ["h2", "working", "t"]])];
+      expect(parts(machines)).toEqual({ people: ["local/c", "local/h1"], threads: ["local/t", "local/h2"], background: [], hidden: [] });
+    });
+
+    it("falls back to dn_session=thread for a pane started without any hp_role", () => {
+      // a hand-driven herdr carries only the coarse stamp: thread is a follow-up, manual a person's own pane
+      const machines = [machine("local", "connected", [["a", "idle", undefined, { dn_session: "manual" }], ["t1", "working", undefined, { dn_session: "thread" }], ["h", "working", "t1"], ["u", "done", undefined, { dn_session: null }], ["t2", "working", undefined, { dn_session: " Thread " }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a", "local/u"], threads: ["local/t1", "local/h", "local/t2"], background: [], hidden: [] });
+    });
+
+    it("lets hp_role decide, never dn_session, when both are stamped", () => {
+      const machines = [machine("local", "connected", [["c", "idle", undefined, { hp_role: "coordinator", dn_session: "thread" }], ["t", "working", undefined, { hp_role: "thread", dn_session: "manual" }]])];
+      expect(parts(machines)).toEqual({ people: ["local/c"], threads: ["local/t"], background: [], hidden: [] });
+    });
+  });
+
+  describe("under herdr-projects' strict primary rule", () => {
+    const thread = { hp_role: "thread" };
+    const parts = (machines: Machine[]) => {
+      const split = splitAgentRows(agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest,
+        ({ machine, entry }) => machine.state === "connected" ? entry.pane.agent_status : undefined);
+      const keys = (rows: AgentRow[]) => rows.map(({ machine, entry }) => `${machine.id}/${entry.pane.pane_id}`);
+      return { people: keys(split.people), threads: keys(split.threads), background: keys(split.background), hidden: keys(split.hidden) };
+    };
+
+    it("keeps coordinator and session, and hides every other role herdr-projects names", () => {
+      const machines = [machine("local", "connected", [
+        ["c", "idle", undefined, { hp_role: "coordinator" }],
+        ["s", "working", undefined, { hp_role: " Session " }],
+        ["o", "working", undefined, { hp_role: "other" }],
+        ["g", "idle", undefined, { hp_role: "guest" }],
+        ["n", "working", undefined, { hp_role: "something-new" }],
+      ])];
+      expect(parts(machines)).toEqual({ people: ["local/c", "local/s"], threads: [], background: [], hidden: ["local/o", "local/g", "local/n"] });
+    });
+
+    it("hides a helper of a pane that is itself hidden", () => {
+      const machines = [machine("local", "connected", [["c", "idle", undefined, { hp_role: "coordinator" }], ["o", "working", undefined, { hp_role: "other" }], ["h", "working", "o"]])];
+      expect(parts(machines)).toEqual({ people: ["local/c"], threads: [], background: [], hidden: ["local/o", "local/h"] });
+    });
+
+    it("leaves an untagged pane alone, since it was never herdr-projects' to file", () => {
+      const machines = [machine("local", "connected", [["a", "idle"], ["b", "working"], ["o", "idle", undefined, { hp_role: "other" }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a", "local/b"], threads: [], background: [], hidden: ["local/o"] });
+    });
+
+    it("keeps a hidden pane that needs the reader with the people's rows, as the other parts do", () => {
+      const machines = [machine("local", "connected", [["a", "idle", undefined, { hp_role: "coordinator" }], ["o", "blocked", undefined, { hp_role: "other" }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a", "local/o"], threads: [], background: [], hidden: [] });
+    });
+
+    it("reads role=background and hp_role=thread before hiding, so neither is dropped", () => {
+      const machines = [machine("local", "connected", [["a", "idle", undefined, { hp_role: "coordinator" }], ["t", "working", undefined, thread], ["w", "working", undefined, { role: "background" }]])];
+      expect(parts(machines)).toEqual({ people: ["local/a"], threads: ["local/t"], background: ["local/w"], hidden: [] });
     });
   });
 
@@ -166,5 +250,102 @@ describe("agent roster", () => {
         ["done", ["local/c", "local/d"]],
       ]);
     });
+  });
+});
+
+describe("grouped under herdr-projects' projects", () => {
+  const projectsOf = (machines: Machine[]) => {
+    const rows = agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    return projectGroups(rows).map(({ project, rows: projectRows }) => [project, projectRows.map(({ machine, entry }) => `${machine.id}/${entry.pane.pane_id}`)] as const);
+  };
+
+  it("groups rows by hp_project in first-seen order, each keeping its own order", () => {
+    const machines = [machine("local", "connected", [
+      ["a", "idle", undefined, { hp_project: "nix-hm" }],
+      ["b", "idle", undefined, { hp_project: "lagrange-system" }],
+      ["c", "idle", undefined, { hp_project: "nix-hm" }],
+    ])];
+    expect(projectsOf(machines)).toEqual([
+      ["nix-hm", ["local/a", "local/c"]],
+      ["lagrange-system", ["local/b"]],
+    ]);
+  });
+
+  it("uses the dn_group project when hp_project is absent, and null for panes neither names", () => {
+    const machines = [machine("local", "connected", [
+      ["a", "idle", undefined, { dn_group: "machine-m1-nix-hm!1!wY:p1" }],
+      ["b", "idle", undefined, {}],
+      ["c", "idle", undefined, { hp_project: "lagrange-system", dn_group: "machine-m1-other!2!x" }],
+    ])];
+    expect(projectsOf(machines)).toEqual([
+      ["nix-hm", ["local/a"]],
+      [null, ["local/b"]],
+      ["lagrange-system", ["local/c"]],
+    ]);
+  });
+
+  const statusOf = ({ entry }: AgentRow): AgentStatus => entry.pane.agent_status;
+
+  it("orders projects by urgency with a status reader: blocked, then working, then resting, ties first-seen", () => {
+    const machines = [machine("local", "connected", [
+      ["a", "idle", undefined, { hp_project: "resting-first" }],
+      ["b", "working", undefined, { hp_project: "wip" }],
+      ["c", "blocked", undefined, { hp_project: "needs-you" }],
+      ["d", "idle", undefined, { hp_project: "resting-first" }],
+      ["e", "done", undefined, { hp_project: "resting-second" }],
+    ])];
+    const rows = agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows, statusOf).map(({ project }) => project)).toEqual(["needs-you", "wip", "resting-first", "resting-second"]);
+  });
+
+  it("promotes a whole project on its most urgent row and keeps first-seen within the same urgency", () => {
+    const machines = [machine("local", "connected", [
+      ["a", "idle", undefined, { hp_project: "alpha" }],
+      ["b", "idle", undefined, { hp_project: "beta" }],
+      ["c", "blocked", undefined, { hp_project: "beta" }],
+    ])];
+    const rows = agentRoster(machines, { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows, statusOf).map(({ project }) => project)).toEqual(["beta", "alpha"]);
+  });
+
+  it("keeps same-slug projects on different PCs in separate groups and reads each PC's human project name", () => {
+    const boe = machine("local", "connected", [["a", "idle", undefined, { hp_project: "lagrange-system", group: "[boe] Lagrange System" }]]);
+    boe.name = "n36-002-128";
+    const ec2 = machine("ec2", "connected", [["b", "idle", undefined, { hp_project: "lagrange-system", hp_role: "coordinator" }]]);
+    ec2.name = "ec2-herdr-tunnel";
+    ec2.snapshot!.agents[0] = { ...ec2.snapshot!.agents[0]!, display_agent: "[ec2] Lagrange System​" };
+    const mac = machine("mac", "connected", [["c", "idle", undefined, { hp_project: "lagrange-system", hp_role: "session" }]]);
+    mac.snapshot!.workspaces = mac.snapshot!.workspaces.map((ws, at) => at === 0 ? { ...ws, label: "Lagrange System⠀" } : ws);
+    const rows = agentRoster([boe, ec2, mac], { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows).map(({ key, machineId, project, label, rows: groupRows }) => ({
+      key,
+      machineId,
+      project,
+      label,
+      panes: groupRows.map(({ machine: host, entry }) => `${host.id}/${entry.pane.pane_id}`),
+    }))).toEqual([
+      { key: "lagrange-system", machineId: "local", project: "lagrange-system", label: "[boe] Lagrange System", panes: ["local/a"] },
+      { key: "ec2:lagrange-system", machineId: "ec2", project: "lagrange-system", label: "[ec2] Lagrange System", panes: ["ec2/b"] },
+      { key: "mac:lagrange-system", machineId: "mac", project: "lagrange-system", label: "Lagrange System", panes: ["mac/c"] },
+    ]);
+  });
+
+  it("prefixes colliding project labels across PCs with each PC's name, and leaves the shared no-project bucket together", () => {
+    const first = machine("local", "connected", [
+      ["a", "idle", undefined, { hp_project: "nix-hm" }],
+      ["b", "idle", undefined, {}],
+    ]);
+    first.name = "boe";
+    const second = machine("mac", "connected", [
+      ["c", "idle", undefined, { hp_project: "nix-hm" }],
+      ["d", "idle", undefined, {}],
+    ]);
+    second.name = "macbook";
+    const rows = agentRoster([first, second], { byActivity: false, seqs: () => new Map(), pinned: [] }).rest;
+    expect(projectGroups(rows).map(({ key, label, rows: groupRows }) => [key, label, groupRows.length] as const)).toEqual([
+      ["nix-hm", "[boe] nix-hm", 1],
+      ["", null, 2],
+      ["mac:nix-hm", "[macbook] nix-hm", 1],
+    ]);
   });
 });

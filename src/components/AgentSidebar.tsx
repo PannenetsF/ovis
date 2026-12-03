@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, cloneElement, isValidElement, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { BellOff, ChevronDown, ChevronRight, Ellipsis, Lock, Pin, Terminal } from "lucide-react";
 
 import type { Machine } from "../../shared/machines.ts";
@@ -9,7 +9,7 @@ import { currentAgentRowTokens, subscribeAgentRowTokens } from "../lib/agentRowT
 import { useT } from "../lib/i18n.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { useEdgeFades } from "../lib/useEdgeFades.ts";
-import { AGENT_GROUPS, agentFamilies, agentGroup, agentRoster, groupAgentRows, splitBackgroundRows, type AgentGroup, type AgentRow } from "../lib/agentRoster.ts";
+import { AGENT_GROUPS, agentFamilies, agentGroup, agentRoster, groupAgentRows, isBackgroundAgent, isThreadAgent, projectGroups, splitAgentRows, type AgentGroup, type AgentProjectGroup, type AgentRow } from "../lib/agentRoster.ts";
 import { reportedSince, stampState, stateSince } from "../lib/agentStateSince.ts";
 import { useAgentStateStamps } from "../lib/useAgentStateSince.ts";
 import { knownStatus } from "../lib/status.ts";
@@ -167,7 +167,10 @@ export function agentRowTitle(row: AgentRow, oneLine: boolean): { own: string; t
   if (!oneLine) return { own, title, replaced, drawn: title };
   // a tab herdr only numbers ("Tab 2") never stands in for what the agent is on: only one the user named does
   const place = workspaceTabs(row).findIndex((candidate) => candidate.tab_id === tab?.tab_id) + 1 || tab?.number;
-  const named = label || (tab ? customTabLabel(tab, place) : null) || title;
+  const tabName = tab ? customTabLabel(tab, place) : null;
+  const soloInTab = tab ? (row.machine.snapshot?.panes.filter((candidate) => candidate.tab_id === tab.tab_id).length ?? tab.pane_count ?? 0) <= 1 : true;
+  // a single-pane tab's custom name is the row's own name (as on TabStrip); in a split tab each pane's label distinguishes it
+  const named = (soloInTab ? tabName || label : label || tabName) || title;
   return { own, title, replaced, drawn: worktree && named === workspace.label ? compactWorktreeName(named) : named };
 }
 
@@ -204,6 +207,13 @@ const RESTING_OPEN_KEY = "ovis:agents-resting-open";
 
 const BACKGROUND_FOLD_KEY = "ovis:agents-background-collapsed";
 
+/** the fold of the threads' part (herdr-projects' `hp_role=thread` rows), kept the same way; it starts folded on every screen */
+const THREADS_FOLD_KEY = "ovis:agents-threads-collapsed";
+
+/** which project headings (Settings → Group agents by project) this device folds, the null project under "" */
+const PROJECT_FOLDS_KEY = "ovis:agent-project-folds";
+
+/** Settings → Fold helpers under their agent: the agents whose helpers this device lists in full, each by its pin key; every other agent's start folded */
 const HELPERS_OPEN_KEY = "ovis:agents-helpers-open";
 
 function foldControlAbove(item: Element): HTMLButtonElement | null {
@@ -242,6 +252,34 @@ function loadOpenHelpers(): string[] {
   }
 }
 
+/** the project headings the device folds, "" for the rows no project names; none until a heading is folded */
+function loadProjectFolds(): string[] {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(PROJECT_FOLDS_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((key): key is string => typeof key === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Mark every heading and row of a folded project section hidden, except the agent rows named in
+ * keepKeys and their helpers lines, so a selected row stays in sight as under a state fold. The
+ * project's own heading is not passed in.
+ */
+function hideSection(nodes: readonly ReactNode[], hidden: boolean, keepKeys: ReadonlySet<string> = new Set()): ReactNode[] {
+  if (!hidden) return [...nodes];
+  const kept = (element: ReactElement): boolean => {
+    const key = (element.props as { "data-pin-key"?: string; "data-helpers-of"?: string })["data-pin-key"];
+    if (key !== undefined) return keepKeys.has(key);
+    const helpersOf = (element.props as { "data-helpers-of"?: string })["data-helpers-of"];
+    return helpersOf !== undefined && keepKeys.has(helpersOf);
+  };
+  return nodes.map((node) => isValidElement(node) && node.type === "li" && !kept(node as ReactElement)
+    ? cloneElement(node as ReactElement<{ hidden?: boolean }>, { hidden: true })
+    : node);
+}
+
 function initialBackgroundFold(): boolean {
   try {
     return window.localStorage.getItem(BACKGROUND_FOLD_KEY) !== "0";
@@ -250,6 +288,15 @@ function initialBackgroundFold(): boolean {
   }
 }
 
+function initialThreadsFold(): boolean {
+  try {
+    return window.localStorage.getItem(THREADS_FOLD_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** the fold the reader left on this device, or with none kept the screen's: folded in the drawer, open on a desktop */
 function initialFold(): boolean {
   try {
     const stored = window.localStorage.getItem(FOLD_KEY);
@@ -267,6 +314,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const listId = givenListId ?? ownListId;
   const [collapsed, setCollapsed] = useState(initialFold);
   const [backgroundCollapsed, setBackgroundCollapsed] = useState(initialBackgroundFold);
+  const [threadsCollapsed, setThreadsCollapsed] = useState(initialThreadsFold);
   const { settings } = useSettings();
   const pressPane = useContext(PanePressContext);
   // pins, locks, mutes and named groups, shared with the host tree's agent rows (agentOwnMenu.ts)
@@ -286,9 +334,13 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const kept = ({ machine, entry }: AgentRow): boolean => machineFilter(filter, machine.id)?.panes.has(entry.pane.pane_id) === true;
     return { pinned: roster.pinned.filter(kept), rest: roster.rest.filter(kept) };
   }, [roster, filter]);
-  const rows = useMemo(() => [...split.pinned, ...split.rest], [split]);
-  const parts = useMemo(() => splitBackgroundRows(split.rest, ({ machine, entry }) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, allRows), [split, activity, allRows]);
+  // herdr-projects' threads (panes tagged hp_role=thread) and background agents (a pane tagged role=background, and its
+  // helpers) stand apart, after the rest (lib/agentRoster.ts); a pane tagged with any other role is off the list
+  const parts = useMemo(() => splitAgentRows(split.rest, ({ machine, entry }) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, allRows), [split, activity, allRows]);
+  // the rows the list draws: the pinned card and the three parts, never the ones off the list
+  const rows = useMemo(() => [...split.pinned, ...parts.people, ...parts.threads, ...parts.background], [split, parts]);
   const rowStatus = useCallback(({ machine, entry }: AgentRow) => machine.state === "connected" ? activity.status(machine.id, entry.pane) : undefined, [activity]);
+  // Settings → Group agents by state (this device): the unpinned rows in groups, needs-you first (lib/agentRoster.ts)
   const byState = useCallback((list: readonly AgentRow[]) => groupAgentRows(list, {
     sort: settings.agentGroupSort,
     status: rowStatus,
@@ -300,19 +352,39 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     .map(({ name, rows: groupRows }) => ({ name, rows: settings.agentGroups ? byState(groupRows).flatMap((group) => group.rows) : groupRows })),
   [groupNames, settings.agentGroupOf, settings.agentGroups, parts, allRows, byState]);
   const groups = useMemo(() => !settings.agentGroups || named !== null ? null : byState(parts.people), [settings.agentGroups, named, parts, byState]);
-  const compact = settings.sidebarRows === "one";
-  const restingFold = compact && settings.agentOrder === "waiting";
-  const [restingOpen, setRestingOpen] = useState(() => { try { return window.localStorage.getItem(RESTING_OPEN_KEY) === "1"; } catch { return false; } });
-  const toggleResting = (): void => {
-    setRestingOpen(!restingOpen);
-    try { window.localStorage.setItem(RESTING_OPEN_KEY, restingOpen ? "0" : "1"); } catch {}
-  };
   const waits = useCallback((row: AgentRow) => rowStatus(row) === "blocked", [rowStatus]);
   const people = useMemo(() => {
     if (settings.agentOrder !== "waiting" || groups !== null || named !== null) return parts.people;
     const families = agentFamilies(parts.people);
     return [...families.filter((family) => family.some(waits)), ...families.filter((family) => !family.some(waits))].flat();
   }, [settings.agentOrder, groups, named, parts, waits]);
+  // Settings → Group agents by project: the unpinned rows under each PC's project (lib/agentRoster.ts);
+  // the pinned card stays its own. A single project has nothing to head, so the flat list stays as it is.
+  // Projects order by urgency (a blocked row first), matching the old board's needs → working → recent.
+  const projects = useMemo(() => {
+    if (!settings.agentProjectGroups) return null;
+    const grouped = projectGroups([...people, ...parts.threads, ...parts.background], rowStatus);
+    return grouped.length > 1 ? grouped : null;
+  }, [settings.agentProjectGroups, people, parts.threads, parts.background, rowStatus]);
+  const projectFoldedOf = (key: string): boolean =>
+    filter.active ? projectFilterFold?.get(key) ?? projectFolds.includes(key) : projectFolds.includes(key);
+  const toggleProjectFold = (key: string): void => {
+    if (filter.active) {
+      setProjectFilterFold((current) => new Map(current ?? []).set(key, !(current?.get(key) ?? projectFolds.includes(key))));
+      return;
+    }
+    const next = projectFolds.includes(key) ? projectFolds.filter((held) => held !== key) : [...projectFolds, key];
+    setProjectFolds(next);
+    try { window.localStorage.setItem(PROJECT_FOLDS_KEY, JSON.stringify(next)); } catch { /* private mode: this page keeps it */ }
+  };
+  const compact = settings.sidebarRows === "one";
+  // Project sections already partition the roster into concise primary-only cards; "+N resting" only folds the flat list.
+  const restingFold = compact && settings.agentOrder === "waiting" && projects === null;
+  const [restingOpen, setRestingOpen] = useState(() => { try { return window.localStorage.getItem(RESTING_OPEN_KEY) === "1"; } catch { return false; } });
+  const toggleResting = (): void => {
+    setRestingOpen(!restingOpen);
+    try { window.localStorage.setItem(RESTING_OPEN_KEY, restingOpen ? "0" : "1"); } catch {}
+  };
   const stamps = useAgentStateStamps();
   useEffect(() => { setNow(Date.now()); }, [stamps]);
   const [pointerIn, setPointerIn] = useState(false);
@@ -335,6 +407,11 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const [groupFolds, setGroupFolds] = useState(loadFoldedAgentGroups);
   const [filterFold, setFilterFold] = useState<boolean | null>(null);
   const [backgroundFilterFold, setBackgroundFilterFold] = useState<boolean | null>(null);
+  // the threads' part, kept the same way
+  const [threadsFilterFold, setThreadsFilterFold] = useState<boolean | null>(null);
+  // Settings → Group agents by project: the project headings this device folds, and the filter's own per-project folds
+  const [projectFolds, setProjectFolds] = useState(loadProjectFolds);
+  const [projectFilterFold, setProjectFilterFold] = useState<ReadonlyMap<string, boolean> | null>(null);
   // and the one-line list's resting fold: a resting agent the filter matched is seen, not only kept (a filter
   // that hid its own matches would say "no match" with the match a fold away)
   const [restingFilterOpen, setRestingFilterOpen] = useState<boolean | null>(null);
@@ -342,10 +419,13 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     if (filter.active) return;
     setFilterFold(null);
     setBackgroundFilterFold(null);
+    setThreadsFilterFold(null);
+    setProjectFilterFold(null);
     setRestingFilterOpen(null);
   }, [filter.active]);
   const folded = filter.active ? filterFold ?? (collapsed && rows.length === 0) : collapsed;
   const backgroundFolded = filter.active ? backgroundFilterFold ?? false : backgroundCollapsed;
+  const threadsFolded = filter.active ? threadsFilterFold ?? false : threadsCollapsed;
   const restingShown = filter.active ? restingFilterOpen ?? true : restingOpen;
   const readerKey = [filter.query, restingShown, selectedMachineId, selectedPaneId, ...pinned].join("\n");
   const held = useRef<{ readerKey: string; order: readonly string[]; active: ReadonlySet<string> } | null>(null);
@@ -472,7 +552,11 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const restLines = new Map<AgentRow, { more: boolean; through: boolean }>();
     const helpersOf = new Map<AgentRow, AgentRow[]>();
     const foldedHelpers = new Set<AgentRow>();
-    for (const list of [...named ? named.map((group) => group.rows) : groups ? groups.map((group) => group.rows) : [shownPeople], parts.background]) {
+    const projectBodyLists = projects?.map((group) => group.rows.filter((row) =>
+      !(isThreadAgent(row.entry) || isBackgroundAgent(row.entry))
+      || (row.machine.id === selectedMachineId && row.entry.pane.pane_id === selectedPaneId),
+    ));
+    for (const list of projectBodyLists ?? [...named ? named.map((group) => group.rows) : groups ? groups.map((group) => group.rows) : [shownPeople], parts.threads, parts.background]) {
       const listDepths = depths(list);
       for (const [row, depth] of listDepths) restDepths.set(row, depth);
       if (foldHelpers) {
@@ -490,7 +574,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
       for (const [row, line] of treeLines(shown, listDepths)) restLines.set(row, line);
     }
     return { restDepths, restLines, helpersOf, foldedHelpers };
-  }, [parts, shownPeople, groups, named, foldHelpers, openHelpers, selectedMachineId, selectedPaneId, rowStatus]);
+  }, [projects, parts, shownPeople, groups, named, foldHelpers, openHelpers, selectedMachineId, selectedPaneId, rowStatus]);
   // one line, Waiting first: the families above the resting line and the rows under it. A helper stays with the agent
   // that started it (a family is above the line while any of it is). A row under the line that starts to wait while the
   // list is held keeps its place and shows through the closed fold, as the selected row does: the line counts the rows
@@ -517,7 +601,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
       const row = next && [...sectionRef.current?.querySelectorAll(".agent-item") ?? []].find((li) => li.getAttribute("data-pin-key") === rowKey(next));
       (row?.querySelector<HTMLElement>(".agent-select") ?? sectionRef.current?.querySelector<HTMLElement>(".agent-section-toggle"))?.focus({ preventScroll: true });
     }
-  }, [foldedHelpers, groups, stateFolds, restingLine]);
+  }, [foldedHelpers, groups, stateFolds, restingLine, projects, projectFolds]);
   const toggleHelpers = (key: string): void => {
     const stored = loadOpenHelpers();
     const live = new Set(machines.flatMap((machine) => machine.snapshot?.panes.map((pane) => sidebarPinKey(machine.id, pane.pane_id)) ?? []));
@@ -630,23 +714,31 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     </li>;
   };
   const isSelected = (row: AgentRow) => row.machine.id === selectedMachineId && row.entry.pane.pane_id === selectedPaneId;
-  const peopleItems = named !== null
-    ? named.length === 1 && named[0]!.name === null ? listItems(named[0]!.rows)
-      : named.flatMap(({ name, rows: groupRows }) => {
-        const groupFolded = !filter.active && groupFolds.includes(name ?? "");
-        return [namedGroupLabel(name, groupRows), ...listItems(groupRows, groupFolded)];
-      })
-    : groups ? groups.flatMap(({ group, rows: groupRows }) => {
+  // the people part's own mechanism: named groups, state groups, the resting fold, or the rows as they come
+  const peopleBody = (groupRows: readonly AgentRow[]): ReactNode[] => named !== null
+    // with every row in no group, the list draws no heading at all, as today
+    ? (() => {
+      const splitGroups = splitNamedGroups(groupRows, settings.agentGroupOf, groupNames, allRows);
+      return splitGroups.length === 1 && splitGroups[0]!.name === null
+        ? listItems(splitGroups[0]!.rows)
+        : splitGroups.flatMap(({ name, rows: namedRows }) => {
+          const groupFolded = !filter.active && groupFolds.includes(name ?? "");
+          return [namedGroupLabel(name, namedRows), ...listItems(namedRows, groupFolded)];
+        });
+    })()
+    : groups !== null ? byState(groupRows).flatMap(({ group, rows: stateRows }) => {
+      // a state group folds from its heading (#3505), kept on this device; the filter shows what it kept, folding nothing.
+      // The selected agent stays in sight under a folded heading, as it does under the list's other folds that start folded
       const groupFolded = !filter.active && stateFolds.includes(group);
       return [
         <li className="agent-group-label" key={`group:${group}`} data-group={group}>
           <button type="button" className="agent-group-toggle" aria-expanded={!groupFolded} disabled={filter.active} onClick={() => toggleStateFold(group)}>
             {groupFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
             <span className="agent-group-name">{groupLabel(group, t)}</span>
-            <span className="agent-group-count">{groupRows.length}</span>
+            <span className="agent-group-count">{stateRows.length}</span>
           </button>
         </li>,
-        ...groupRows.flatMap((row) => listItems([row], groupFolded && !isSelected(row), group)),
+        ...stateRows.flatMap((row) => listItems([row], groupFolded && !isSelected(row), group)),
       ];
     }) : underLine !== null ? [...listItems(underLine.active),
         ...!restingLine ? [] : [<li className="agent-background-label agent-resting-label" key="resting">
@@ -659,9 +751,67 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
           </button>
         </li>],
         ...underLine.resting.flatMap((row) => listItems([row], !restingShown && !isSelected(row) && !waits(row)))]
-      : listItems(shownPeople);
+      : listItems(groupRows);
+  // a project's foldable heading: its name (or the no-project one), a dot for each state that asks for a look, and the count
+  // Under project grouping the section is primary-only (coordinator/session rows); the threads and
+  // background agents stay off as rows, their count named on the heading as follow-ups. The dots
+  // still read every row, so a thread that needs the reader marks its project even while folded away.
+  const projectLabel = (group: AgentProjectGroup, primaryRows: readonly AgentRow[], followUps: number) => {
+    const projectFolded = projectFoldedOf(group.key);
+    const states = group.rows.map((row) => agentGroup(rowStatus(row)));
+    const blockedCount = states.filter((state) => state === "blocked").length;
+    const workingCount = states.filter((state) => state === "working").length;
+    return <li className="agent-named-group-label agent-project-group-label" key={`project:${group.key}`} data-project-group={group.key} data-machine={group.machineId || undefined}>
+      <button type="button" className="agent-named-group-toggle" aria-expanded={!projectFolded} onClick={() => toggleProjectFold(group.key)}>
+        {projectFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
+        <span className="agent-named-group-name">{group.label ?? t("No project")}</span>
+        {blockedCount > 0 && <span className="agent-named-group-dot" data-state="blocked" title={t("{count} need you", { count: blockedCount })}><span className="visually-hidden">{t("{count} need you", { count: blockedCount })}</span></span>}
+        {workingCount > 0 && <span className="agent-named-group-dot" data-state="working" title={t("{count} working", { count: workingCount })}><span className="visually-hidden">{t("{count} working", { count: workingCount })}</span></span>}
+        {followUps > 0 && <span className="agent-project-followups" data-followups={followUps} title={t("{count} follow-ups", { count: followUps })}>+{followUps}<span className="visually-hidden"> {t("{count} follow-ups", { count: followUps })}</span></span>}
+        <span className="agent-section-count">{primaryRows.length}</span>
+      </button>
+    </li>;
+  };
+  // the people part's rows while grouping is off; with grouping on each project section renders its own people body
+  const peopleItems: ReactNode[] = peopleBody(shownPeople);
+  // the threads or background part's foldable heading and its rows; under project grouping the part sits inside each project
+  const partItems = (part: "threads" | "background", partRows: readonly AgentRow[], partFolded: boolean, onToggle: () => void): ReactNode[] => {
+    const label = <li className="agent-background-label" key={part}>
+      <button type="button" className="agent-background-toggle" aria-expanded={!partFolded} onClick={onToggle}>
+        {partFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
+        {compact ? <span>{t(part === "threads" ? "+{n} threads" : "+{n} background", { n: partRows.length })}</span>
+          : <><span>{t(part === "threads" ? "Threads" : "Background agents")}</span><span className="agent-section-count">{partRows.length}</span></>}
+      </button>
+    </li>;
+    return [label, ...listItems(partRows, partFolded)];
+  };
+  const onToggleThreads = (): void => {
+    if (filter.active) { setThreadsFilterFold(!threadsFolded); return; }
+    setThreadsCollapsed(!threadsCollapsed);
+    try { window.localStorage.setItem(THREADS_FOLD_KEY, threadsCollapsed ? "0" : "1"); } catch { /* private mode: this page keeps it */ }
+  };
+  const onToggleBackground = (): void => {
+    if (filter.active) { setBackgroundFilterFold(!backgroundFolded); return; }
+    setBackgroundCollapsed(!backgroundCollapsed);
+    try { window.localStorage.setItem(BACKGROUND_FOLD_KEY, backgroundCollapsed ? "0" : "1"); } catch { /* private mode: this page keeps it */ }
+  };
+  // One section per project, drawn primary-only: only the coordinator/session rows get a line, the
+  // old board's card view. Threads and background agents are follow-ups — no rows, just a count on
+  // the heading — and its dots still aggregate them, so a follow-up that needs the reader marks the
+  // project. A follow-up the reader has open stays as a single row so the selection never vanishes.
+  const projectSections: ReactNode[] | null = projects === null ? null : projects.map((group) => {
+    const folded = projectFoldedOf(group.key);
+    const followUpRows = group.rows.filter((row) => isThreadAgent(row.entry) || isBackgroundAgent(row.entry));
+    const primaryRows = group.rows.filter((row) => !followUpRows.includes(row));
+    // the section hides while folded, apart from a row the reader selected, as a state group fold keeps its selection
+    const keepKeys = new Set(folded ? group.rows.filter(isSelected).map(({ machine, entry }) => sidebarPinKey(machine.id, entry.pane.pane_id)) : []);
+    const bodyRows = [...primaryRows, ...followUpRows.filter(isSelected)];
+    return <Fragment key={`project-section:${group.key}`}>
+      {projectLabel(group, primaryRows, followUpRows.length)}
+      {hideSection(listItems(bodyRows), folded, keepKeys)}
+    </Fragment>;
+  });
   const pinnedItems = split.pinned.map((row) => agentItem(row));
-  const backgroundItems = listItems(parts.background, backgroundFolded);
   const shouldTick = !folded && (hasVisibleAge || Object.values(stamps).some((pc) => Object.keys(pc.rows).length > 0));
   // An opened list shows the current age before paint, not at the next half-minute tick.
   useLayoutEffect(() => { if (shouldTick) setNow(Date.now()); }, [shouldTick]);
@@ -704,6 +854,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
       t,
     })];
   };
+  const waiting = rows.filter((row) => rowStatus(row) === "blocked").length;
   return <section ref={sectionRef} onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)} onTouchEnd={holdAfterTouch} onTouchCancel={holdAfterTouch} onFocus={(event) => { setFocusIn(true); heldFocus.current = event.target; }} onBlur={(event) => { forgetFocus(event.target); if (!(typeof Node === "function" && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocusIn(false); }} className={`agents-sidebar${folded ? " is-collapsed" : ""}${rows.length === 0 ? " is-empty" : ""}${oneLine ? " is-one-line is-compact" : ""}`} aria-label={t("Agents")}>
     <button type="button" className="agent-section-toggle sidebar-section-label" aria-expanded={!folded} aria-controls={listId} onClick={() => {
       if (filter.active) { setFilterFold(!folded); return; }
@@ -712,7 +863,8 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     }}>
       {folded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
       <span>{t("Agents")}</span>
-      {allRows.length > 0 && !compact && <span className="agent-section-count">{allRows.length}</span>}
+      {folded && waiting > 0 && <span className="agent-section-waiting">{t("{count} need you", { count: waiting })}</span>}
+      {rows.length > 0 && !compact && <span className="agent-section-count">{rows.length}</span>}
     </button>
     <div ref={listRef} className="agent-list-contents" id={listId} hidden={folded}>
       <p className={shownEmpty === null ? "visually-hidden" : "agent-empty"} role="status">{shownEmpty}</p>
@@ -721,23 +873,12 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
           <p className="sidebar-pinned-label" aria-hidden="true"><span><Pin />{t("Pinned")}</span></p>
           <ul className="agent-list agent-list-pinned sidebar-pinned" aria-label={t("Pinned")}>{pinnedItems}</ul>
         </>}
-        {(parts.people.length > 0 || parts.background.length > 0) && <ul className={`agent-list${groups || named ? " agent-list-grouped" : ""}`}>
+        {/* one list, so a row that changes groups or parts is moved, not drawn anew: its focus and open menu stay with it */}
+        {(parts.people.length > 0 || parts.threads.length > 0 || parts.background.length > 0) && <ul className={`agent-list${groups || named || projects ? " agent-list-grouped" : ""}`}>
           {/* one array of children: React moves a keyed row only among the siblings of its own array */}
-          {[...peopleItems,
-          ...parts.background.length === 0 ? [] : [
-            <li className="agent-background-label" key="background">
-              <button type="button" className="agent-background-toggle" aria-expanded={!backgroundFolded} onClick={() => {
-                if (filter.active) { setBackgroundFilterFold(!backgroundFolded); return; }
-                setBackgroundCollapsed(!backgroundCollapsed);
-                try { window.localStorage.setItem(BACKGROUND_FOLD_KEY, backgroundCollapsed ? "0" : "1"); } catch {}
-              }}>
-                {backgroundFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
-                {compact ? <span>{t("+{n} background", { n: parts.background.length })}</span>
-                  : <><span>{t("Background agents")}</span><span className="agent-section-count">{parts.background.length}</span></>}
-              </button>
-            </li>,
-            ...backgroundItems,
-          ]]}
+          {[...(projectSections ?? peopleItems),
+          ...(projectSections !== null || parts.threads.length === 0 ? [] : partItems("threads", parts.threads, threadsFolded, onToggleThreads)),
+          ...(projectSections !== null || parts.background.length === 0 ? [] : partItems("background", parts.background, backgroundFolded, onToggleBackground))]}
         </ul>}
       </>}
     </div>
