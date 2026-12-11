@@ -395,14 +395,51 @@ export function reportedFacts(status: HcStatus | null | undefined): Pick<HerdrPa
   };
 }
 
+const PROJECT_DIR_RE = /(?:^|[\\/])\.herdr-projects[\\/]([^\\/]+)/;
+const FORWARDED_LABEL_TOKENS = [
+  "hp_project",
+  "hp_role",
+  "hp_sub",
+  "hp_branch",
+  "role",
+  "dn_session",
+  "dn_group",
+  "group",
+  "group_stale",
+] as const;
+
+function tokensOf(terminal: HcTerminal, cwd: string | undefined): Record<string, string> | undefined {
+  const labels = terminal.labels;
+  const tokens: Record<string, string> = {};
+  if (labels) {
+    for (const key of FORWARDED_LABEL_TOKENS) {
+      const value = labels[key];
+      if (typeof value === "string" && value.trim()) tokens[key] = value.trim();
+    }
+    if (!tokens["hp_project"] && typeof labels["project"] === "string" && labels["project"].trim()) {
+      tokens["hp_project"] = labels["project"].trim();
+    }
+  }
+  if (!tokens["hp_project"] && typeof cwd === "string") {
+    const match = PROJECT_DIR_RE.exec(cwd);
+    if (match?.[1]) tokens["hp_project"] = match[1];
+  }
+  if (tokens["hp_project"] && !tokens["hp_role"]) {
+    tokens["hp_role"] = "session";
+  }
+  return Object.keys(tokens).length > 0 ? tokens : undefined;
+}
+
 function paneOf(terminal: HcTerminal, workspaceId: string, tabId: string, shown: ReadonlySet<string>, host: CoreHost, firstTurn?: FirstTurn, sessionOf?: SessionOf): HerdrPane {
   const cwd = terminal.foreground?.cwd ?? terminal.cwd;
   const session = terminal.acp ? null : sessionOf?.(terminal) ?? null;
   const plan = planSummary(terminal.acp?.plan ?? null);
   const time = terminal.acp ? undefined : coreStatusTime(terminal.status, terminal.status_ms);
+  const tokens = tokensOf(terminal, cwd);
   return {
     ...(time ? { core_status_time: time } : {}),
     ...(session ? { agent_session: session } : {}),
+    ...(tokens ? { tokens } : {}),
     ...(terminal.acp ? { acp_child: true as const } : {}),
     ...(terminal.acp?.hold ? { acp_hold: terminal.acp.hold } : {}),
     ...(terminal.parent && terminal.parent !== terminal.address && shown.has(terminal.parent) ? { parent_pane_id: terminal.parent } : {}),
@@ -434,6 +471,7 @@ export function agentInfoOf(pane: PaneInfo): AgentInfo {
     tab_id: pane.tab_id,
     agent: pane.agent ?? null,
     ...(pane.agent_session ? { agent_session: pane.agent_session } : {}),
+    ...(pane.tokens ? { tokens: pane.tokens } : {}),
     agent_status: pane.agent_status,
     cwd: pane.cwd ?? null,
     foreground_cwd: pane.foreground_cwd ?? null,

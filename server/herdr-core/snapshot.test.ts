@@ -562,3 +562,26 @@ describe("keyBytes", () => {
     for (const key of ["\x7f", "\x1b", "esc", "Up", "ctrl+enter", "shift+tab", "ctrl+c", "C-d", "alt+x", "ctrl+|", "constructor", "ctrl+alt+shift+left"]) expect(keyBytes(key)).toBeNull();
   });
 });
+
+describe("project and role tokens", () => {
+  it("forwards hp_* labels and infers hp_project from ~/.herdr-projects/<slug> cwd onto panes and agents", () => {
+    const snapshot = buildSnapshot([
+      terminal("t1", { cwd: "/home/u/.herdr-projects/alpha-proj", labels: { hp_role: "coordinator" }, status: { app: "claude-code", state: "working" } }),
+      terminal("t2", { cwd: "/home/u/.herdr-projects/beta-proj", status: { app: "claude-code", state: "idle" } }),
+      terminal("t3", { cwd: "/home/u/worktrees/alpha/fix", labels: { hp_project: "alpha-proj", hp_role: "thread", hp_branch: "fix" }, status: { app: "claude-code", state: "idle" } }),
+      terminal("t4", { cwd: "/tmp", status: { app: "claude-code", state: "idle" } }),
+    ], null, "0.1.23");
+    expect(snapshot.panes.map((pane) => [pane.pane_id, pane.tokens ?? null])).toEqual([
+      ["t1", { hp_project: "alpha-proj", hp_role: "coordinator" }],
+      ["t2", { hp_project: "beta-proj", hp_role: "session" }],
+      ["t3", { hp_project: "alpha-proj", hp_role: "thread", hp_branch: "fix" }],
+      ["t4", null],
+    ]);
+    expect(snapshot.agents.map((agent) => [agent.pane_id, agent.tokens ?? null])).toEqual([
+      ["t1", { hp_project: "alpha-proj", hp_role: "coordinator" }],
+      ["t2", { hp_project: "beta-proj", hp_role: "session" }],
+      ["t3", { hp_project: "alpha-proj", hp_role: "thread", hp_branch: "fix" }],
+      ["t4", null],
+    ]);
+  });
+});
